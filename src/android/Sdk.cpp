@@ -63,6 +63,10 @@ QString Result::detail() const {
     auto msg=(err+"\n"+out).trimmed();
     return msg.isEmpty()?QStringLiteral("工具没有返回说明，退出码 %1").arg(code):msg.right(1800);
 }
+QString BinaryResult::detail() const {
+    auto msg=err.trimmed();
+    return msg.isEmpty()?QStringLiteral("工具没有返回说明，退出码 %1").arg(code):msg.right(1800);
+}
 namespace {
 struct Pending {
     Runner::Callback cb;
@@ -117,6 +121,59 @@ void Runner::run(const QString& file,const QStringList& args,const QProcessEnvir
     });
     p->start(file,args,QIODevice::ReadOnly);
 }
+void Runner::runBinary(const QString& file,const QStringList& args,const QProcessEnvironment& env,
+                       int timeout,BinaryCallback callback,qsizetype maxBytes){
+    struct BinaryPending {
+        BinaryCallback cb;
+        QByteArray out,err;
+        qsizetype cap=16*1024*1024;
+        bool expired=false,overflow=false;
+        void read(QProcess* proc){
+            auto add=[this](QByteArray& dst,const QByteArray& chunk,qsizetype limit){
+                if(dst.size()+chunk.size()>limit)overflow=true;
+                dst+=chunk.left(limit-dst.size());
+            };
+            add(out,proc->readAllStandardOutput(),cap);
+            add(err,proc->readAllStandardError(),256*1024);
+        }
+    };
+    auto p=new QProcess(this);
+    auto task=std::make_shared<BinaryPending>();
+    task->cb=std::move(callback);
+    task->cap=maxBytes;
+    p->setProcessEnvironment(env);
+    p->setWorkingDirectory(QFileInfo(file).absolutePath());
+    p->setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments* argsWin){
+        argsWin->flags|=0x08000000;
+    });
+    auto complete=[p,task](int code){
+        if(!task->cb)return;
+        task->read(p);
+        BinaryResult r{code,std::move(task->out),QString::fromUtf8(task->err).trimmed()};
+        if(task->expired)r={-2,{},QStringLiteral("工具执行超时。操作结果未确认，请稍后重试。")};
+        else if(task->overflow)r={-3,{},QStringLiteral("图像数据超过上限，已中止读取。")};
+        else if(code<0 && r.err.isEmpty())r.err=p->errorString();
+        auto callbackOnce=std::move(task->cb);
+        task->cb=nullptr;
+        p->deleteLater();
+        callbackOnce(std::move(r));
+    };
+    connect(p,&QProcess::readyReadStandardOutput,p,[p,task]{task->read(p);});
+    connect(p,&QProcess::readyReadStandardError,p,[p,task]{task->read(p);});
+    connect(p,&QProcess::finished,p,[complete](int c,QProcess::ExitStatus status){
+        complete(status==QProcess::NormalExit?c:-1);
+    });
+    connect(p,&QProcess::errorOccurred,p,[complete](QProcess::ProcessError e){
+        if(e==QProcess::FailedToStart)complete(-1);
+    });
+    QTimer::singleShot(timeout,p,[p,task]{
+        if(p->state()!=QProcess::NotRunning){
+            task->expired=true;
+            p->kill();
+        }
+    });
+    p->start(file,args,QIODevice::ReadOnly);
+}
 QStringList parseAvds(const QString& text){
     static const QRegularExpression valid(QStringLiteral("^[A-Za-z0-9_][A-Za-z0-9._-]*$"));
     QStringList names;
@@ -138,9 +195,26 @@ QStringList packages(const QString& text) {
     result.sort(Qt::CaseInsensitive);
     return result;
 }
+bool isValidPackageName(const QString& pkg){
+    static const QRegularExpression valid(QStringLiteral("^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+$"));
+    return valid.match(pkg).hasMatch();
+}
 QStringList installArguments(const QString& serial,const QString& apk){
     // PackageManagerShellCommand defaults replaceExisting to true. Upper-case -R disables replacement.
     return {"-s",serial,"install","-R",QDir::toNativeSeparators(apk)};
+}
+QStringList launchAppArguments(const QString& serial,const QString& pkg){
+    return {"-s",serial,"shell","monkey","-p",pkg,"-c","android.intent.category.LAUNCHER","1"};
+}
+QStringList uninstallArguments(const QString& serial,const QString& pkg){
+    return {"-s",serial,"uninstall",pkg};
+}
+QStringList screenshotArguments(const QString& serial){
+    return {"-s",serial,"exec-out","screencap","-p"};
+}
+bool isPngImage(const QByteArray& bytes){
+    static const QByteArray sig("\x89PNG\r\n\x1a\n",8);
+    return bytes.size()>32 && bytes.startsWith(sig);
 }
 bool accelerationOk(const Result& r){
     auto text=r.out+"\n"+r.err;

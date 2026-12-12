@@ -1,8 +1,10 @@
 #include "Manager.h"
 #include <QDateTime>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QRegularExpression>
+#include <QSaveFile>
 #include <QStandardPaths>
 #include <QUuid>
 #include <algorithm>
@@ -108,6 +110,24 @@ void Manager::adb(QStringList args,Callback done,int timeout) {
     }
     runner.run(paths.adb(),args,paths.environment(),timeout,std::move(done));
 }
+void Manager::adbBinary(QStringList args,Runner::BinaryCallback done,int timeout) {
+    auto check=listeners();
+    if(!check.safeServer(QDir::toNativeSeparators(paths.adb()).toStdWString())){
+        done({-4,{},check.valid?"端口 5037 由其他或无法确认的服务占用，已暂停 ADB 操作。":"无法读取本机监听端口，已暂停操作。"});
+        return;
+    }
+    runner.runBinary(paths.adb(),args,paths.environment(),timeout,std::move(done));
+}
+void Manager::updateMetrics(){
+    if(!active){
+        uptimeSeconds=0;engineMemoryMB=0;engineProcessCount=0;
+        return;
+    }
+    uptimeSeconds=sessionClock.isValid()?sessionClock.elapsed()/1000:0;
+    auto st=job.stats();
+    engineMemoryMB=st.memoryBytes/(1024ULL*1024ULL);
+    engineProcessCount=st.processCount;
+}
 void Manager::target(QStringList args,Callback done,int timeout){
     args.prepend(serial());args.prepend("-s");
     adb(std::move(args),std::move(done),timeout);
@@ -176,7 +196,8 @@ void Manager::launch(){
          QDir::toNativeSeparators(QFileInfo(paths.emulator()).absolutePath()).toStdWString(),
          env,QDir::toNativeSeparators(engineLog).toStdWString());
     if(rc){current.phase=Phase::Idle;finish(QStringLiteral("引擎启动失败，Windows 错误 %1。").arg(rc),true);return;}
-    active=true;stopPending=false;elapsed.start();timer.start();
+    active=true;stopPending=false;elapsed.start();sessionClock.start();timer.start();
+    updateMetrics();
     current.phase=Phase::Waiting;
     emit journal(QStringLiteral("已启动引擎 PID %1 · %2").arg(job.pid()).arg(serial()));
     finish("正在等待 ADB 连接…");
@@ -221,6 +242,7 @@ void Manager::checkExited(){
         bool requested=stopPending;
         bool booted=!current.transport.empty();
         active=false;stopPending=false;
+        updateMetrics();
         current=Session{};current.phase=Phase::Idle;
         apps.clear();lastInstall.clear();
         finish(requested?"目标设备已停止。":booted?"设备窗口已关闭。":"引擎在连接前退出，请查看引擎日志。",!requested&&!booted);
@@ -229,6 +251,7 @@ void Manager::checkExited(){
 }
 void Manager::monitor(){
     if(busy||!active)return;
+    updateMetrics();
     busy=true;polling=true;
     if(job.finished()){checkExited();return;}
     if(stopPending){unavailable("请检查独立窗口。");return;}
@@ -297,6 +320,73 @@ void Manager::install(const QString& path){
             if(success||r.code==-2){emit journal(lastInstall);readApps();}
             else finish(lastInstall,true);
         },120000);
+    },true);
+}
+void Manager::launchApp(const QString& packageName){
+    if(!canInstall())return;
+    if(afterPoll([this,packageName]{launchApp(packageName);}))return;
+    if(!isValidPackageName(packageName)||!apps.contains(packageName)){
+        lastInstall="仅支持启动当前列表中的第三方应用。";finish(lastInstall,true);return;
+    }
+    setBusy(Phase::Ready,"正在启动应用 "+packageName+"…");
+    identify([this,packageName]{
+        adb(launchAppArguments(serial(),packageName),[this,packageName](Result r){
+            if(!owns()){unavailable("启动应用后无法确认目标归属。");return;}
+            auto combined=r.out+"\n"+r.err;
+            bool ok=r.ok() && !combined.contains("No activities found",Qt::CaseInsensitive)
+                && !combined.contains("monkey aborted",Qt::CaseInsensitive);
+            lastInstall=ok?QStringLiteral("已请求在独立窗口启动 %1。").arg(packageName)
+                          :QStringLiteral("无法启动 %1（可能无桌面启动入口）。").arg(packageName);
+            finish(lastInstall,!ok);
+        },15000);
+    },true);
+}
+void Manager::uninstallApp(const QString& packageName){
+    if(!canInstall())return;
+    if(afterPoll([this,packageName]{uninstallApp(packageName);}))return;
+    if(!isValidPackageName(packageName)||!apps.contains(packageName)){
+        lastInstall="仅允许卸载当前列表中的第三方应用。";finish(lastInstall,true);return;
+    }
+    setBusy(Phase::Ready,"正在核验目标并卸载 "+packageName+"…");
+    identify([this,packageName]{
+        adb(uninstallArguments(serial(),packageName),[this,packageName](Result r){
+            if(!owns()){lastInstall="卸载结果待核对，请刷新应用列表。";unavailable(lastInstall);return;}
+            bool ok=installed(r.code,r.out.toStdString(),r.err.toStdString());
+            lastInstall=ok?QStringLiteral("已卸载第三方应用 %1。").arg(packageName)
+                          :QStringLiteral("卸载失败 · %1").arg(userError(r));
+            if(ok||r.code==-2){emit journal(lastInstall);readApps();}
+            else finish(lastInstall,true);
+        },60000);
+    },true);
+}
+void Manager::captureScreenshot(const QString& savePath){
+    if(!canInstall())return;
+    if(afterPoll([this,savePath]{captureScreenshot(savePath);}))return;
+    QFileInfo targetFile(savePath);
+    if(!targetFile.isAbsolute()||targetFile.suffix().compare("png",Qt::CaseInsensitive)!=0){
+        finish("截图保存路径必须是绝对 .png 文件路径。",true);return;
+    }
+    if(!QDir().mkpath(targetFile.absolutePath())){
+        finish("无法创建截图保存目录。",true);return;
+    }
+    setBusy(Phase::Ready,"正在截取 Android 画面…");
+    identify([this,savePath]{
+        adbBinary(screenshotArguments(serial()),[this,savePath](BinaryResult r){
+            if(!owns()){unavailable("截图完成时无法确认目标归属。");return;}
+            if(!r.ok()||!isPngImage(r.out)){
+                finish("截图失败 · "+(r.ok()?QStringLiteral("未获取到有效 PNG 画面数据。"):r.detail()),true);
+                return;
+            }
+            QSaveFile outFile(savePath);
+            if(!outFile.open(QIODevice::WriteOnly)||outFile.write(r.out)!=r.out.size()||!outFile.commit()){
+                finish("保存截图文件失败，请检查目标目录写入权限。",true);return;
+            }
+            lastScreenshot=QDir::toNativeSeparators(savePath);
+            emit screenshotSaved(lastScreenshot);
+            finish(QStringLiteral("截图已保存：%1（%2 KB）")
+                       .arg(QFileInfo(savePath).fileName())
+                       .arg(std::max<qint64>(1,r.out.size()/1024)));
+        },20000);
     },true);
 }
 void Manager::stop(){

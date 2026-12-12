@@ -1,12 +1,16 @@
 #include "MainWindow.h"
 #include <QApplication>
 #include <QDateTime>
+#include <QDesktopServices>
+#include <QDragEnterEvent>
+#include <QDropEvent>
 #include <QCloseEvent>
 #include <QDir>
 #include <QFileDialog>
 #include <QFormLayout>
 #include <QHBoxLayout>
 #include <QMessageBox>
+#include <QMimeData>
 #include <QPainter>
 #include <QPainterPath>
 #include <QScrollBar>
@@ -16,6 +20,7 @@
 #include <QFile>
 #include <QRegularExpression>
 #include <QTextStream>
+#include <QUrl>
 
 namespace joe {
 namespace {
@@ -54,6 +59,22 @@ QVBoxLayout* pageLayout(QWidget* page,const QString& title,const QString& help,Q
 }
 QFrame* panel(){
     auto f=new QFrame;f->setObjectName("panel");return f;
+}
+QString formatDuration(qint64 seconds){
+    auto h=seconds/3600;
+    auto m=(seconds%3600)/60;
+    auto s=seconds%60;
+    return QStringLiteral("%1:%2:%3")
+        .arg(h,2,10,QChar('0'))
+        .arg(m,2,10,QChar('0'))
+        .arg(s,2,10,QChar('0'));
+}
+QString singleDroppedApk(const QMimeData* mime){
+    if(!mime||!mime->hasUrls())return {};
+    auto urls=mime->urls();
+    if(urls.size()!=1||!urls.first().isLocalFile())return {};
+    auto file=urls.first().toLocalFile();
+    return file.endsWith(QStringLiteral(".apk"),Qt::CaseInsensitive)?file:QString{};
 }
 QString phaseName(Phase phase){
     switch(phase){
@@ -128,6 +149,7 @@ QPlainTextEdit{background:#112D40;color:#D8F1ED;font:13px "Consolas","Microsoft 
 MainWindow::MainWindow(const QString& sdk,const QString& avdHome):
     prefs(QSettings::IniFormat,QSettings::UserScope,"Joe","JoeAndroidEmulator"){
     setObjectName("JoeMain");setWindowTitle("Joe Android Emulator");setWindowIcon(glyph(4));
+    setAcceptDrops(true);
     setMinimumSize(860,602);resize(1010,680);
     auto base=new QWidget;setCentralWidget(base);base->setObjectName("base");
     base->setStyleSheet(QString::fromUtf8(styleSheetText));
@@ -148,7 +170,7 @@ MainWindow::MainWindow(const QString& sdk,const QString& avdHome):
         connect(navBtn,&QPushButton::clicked,this,[this,i]{selectPage(i);});
     }
     left->addStretch();sideStatus=label("","sideStatus");left->addWidget(sideStatus);
-    left->addWidget(label("  v1.0.0    /    Windows x64","caption"));
+    left->addWidget(label("  v1.1.0    /    Windows x64","caption"));
     pages=new QStackedWidget;row->addWidget(pages,1);
     pages->addWidget(devicePage());pages->addWidget(appsPage());
     pages->addWidget(diagnosticsPage());pages->addWidget(settingsPage());
@@ -186,34 +208,56 @@ QWidget* MainWindow::devicePage(){
     selector->setPlaceholderText("暂无可用设备");info->addWidget(selector);
     connected=label("","muted");info->addWidget(connected);
     auto actions=new QHBoxLayout;launch=button("启动设备","start","primary");stop=button("停止设备","stop","stop");
-    actions->addWidget(launch);actions->addWidget(stop);actions->addStretch();info->addLayout(actions);
+    screenshot=button("截取画面","screenshot");openShots=button("截图目录","openShots");
+    actions->addWidget(launch);actions->addWidget(stop);actions->addWidget(screenshot);actions->addWidget(openShots);actions->addStretch();info->addLayout(actions);
     v->addWidget(hero);auto card=panel();auto stack=new QVBoxLayout(card);stack->setContentsMargins(21,18,21,18);
     auto line=new QHBoxLayout;line->addWidget(label("运行状态","sub"),1);
     auto more=button("查看诊断","details");line->addWidget(more);stack->addLayout(line);
-    status=label("");status->setObjectName("summary");stack->addWidget(status);v->addWidget(card);
+    status=label("");status->setObjectName("summary");stack->addWidget(status);
+    runtimeInfo=label("未运行  ·  等待启动","muted");runtimeInfo->setObjectName("runtimeInfo");stack->addWidget(runtimeInfo);
+    v->addWidget(card);
     v->addWidget(label("只管理由 Joe 启动的实例。其他模拟器和 USB 设备不会被接管。","muted"));v->addStretch();
     connect(more,&QPushButton::clicked,this,[this]{selectPage(2);});
     connect(refresh,&QPushButton::clicked,this,[this]{persist=false;manager.inspect();});
     connect(launch,&QPushButton::clicked,this,[this]{manager.start(selector->currentText());});
     connect(stop,&QPushButton::clicked,&manager,&Manager::stop);
+    connect(screenshot,&QPushButton::clicked,this,&MainWindow::takeScreenshot);
+    connect(openShots,&QPushButton::clicked,this,[this]{
+        if(!manager.lastScreenshot.isEmpty()){
+            QDesktopServices::openUrl(QUrl::fromLocalFile(QFileInfo(manager.lastScreenshot).absolutePath()));
+        }
+    });
     return page;
 }
 QWidget* MainWindow::appsPage(){
     auto page=new QWidget;
     install=button("安装 APK","install","primary");
-    auto v=pageLayout(page,"应用管理","仅支持单个 APK。安装前会核对目标设备，已有应用将保留。",install);
+    auto v=pageLayout(page,"应用管理","仅支持单个 APK（可点击按钮或直接拖入窗口）。支持启动与卸载第三方应用，安装默认拒绝覆盖。",install);
     appStatus=label("");appStatus->setObjectName("installStatus");v->addWidget(appStatus);
     auto line=new QHBoxLayout;
     count=label("第三方应用","sub");line->addWidget(count);
     filter=new QLineEdit;filter->setPlaceholderText("按包名筛选");filter->setClearButtonEnabled(true);line->addWidget(filter,1);
-    reload=button("刷新列表","reload");line->addWidget(reload);v->addLayout(line);
+    launchAppBtn=button("启动应用","launchApp");
+    uninstallAppBtn=button("卸载应用","uninstallApp","stop");
+    reload=button("刷新列表","reload");
+    line->addWidget(launchAppBtn);line->addWidget(uninstallAppBtn);line->addWidget(reload);v->addLayout(line);
     packageList=new QListWidget;packageList->setObjectName("packages");v->addWidget(packageList,1);
     connect(filter,&QLineEdit::textChanged,this,[this](const QString& t){
         for(int i=0;i<packageList->count();++i){
             auto item=packageList->item(i);item->setHidden(!item->text().contains(t,Qt::CaseInsensitive));
         }
     });
+    connect(packageList,&QListWidget::currentItemChanged,this,[this]{updateAppButtons();});
+    connect(packageList,&QListWidget::itemSelectionChanged,this,[this]{updateAppButtons();});
+    connect(packageList,&QListWidget::itemDoubleClicked,this,[this](QListWidgetItem* item){
+        if(item&&manager.canInstall())manager.launchApp(item->text());
+    });
     connect(install,&QPushButton::clicked,this,&MainWindow::chooseApk);
+    connect(launchAppBtn,&QPushButton::clicked,this,[this]{
+        auto pkg=selectedPackage();
+        if(!pkg.isEmpty())manager.launchApp(pkg);
+    });
+    connect(uninstallAppBtn,&QPushButton::clicked,this,&MainWindow::confirmAndUninstallSelected);
     connect(reload,&QPushButton::clicked,&manager,&Manager::refreshApps);
     return page;
 }
@@ -292,15 +336,30 @@ void MainWindow::syncUi(){
     bool ready=manager.canInstall();
     selector->setEnabled(!manager.running()&&!manager.working()&&selector->count()>0);
     launch->setEnabled(manager.canLaunch());
-    stop->setEnabled(manager.canStop());install->setEnabled(ready);reload->setEnabled(ready);
+    stop->setEnabled(manager.canStop());
+    screenshot->setEnabled(ready);
+    openShots->setEnabled(!manager.lastScreenshot.isEmpty());
+    install->setEnabled(ready);reload->setEnabled(ready);
     refresh->setEnabled(!manager.working());editGroup->setEnabled(!manager.running()&&!manager.working());
     status->setText(manager.summary);configInfo->setText(manager.summary);
+    runtimeInfo->setText(manager.running()
+        ? QStringLiteral("运行时长 %1   ·   引擎内存 %2 MB   ·   进程数 %3")
+              .arg(formatDuration(manager.uptimeSeconds))
+              .arg(manager.engineMemoryMB)
+              .arg(manager.engineProcessCount)
+        : QStringLiteral("未运行   ·   等待启动"));
     connected->setText(manager.running()?QString::fromStdString(s.serial)+"   /   "+(s.bound?"身份已确认":"等待核验"):"单实例    /    独立窗口");
     appStatus->setText(s.phase==Phase::Installing?"安装进行中…":
-        (!manager.lastInstall.isEmpty()?manager.lastInstall:(ready?"已连接 "+QString::fromStdString(s.serial):"设备就绪后可安装 APK 和查询应用。")));
+        (!manager.lastInstall.isEmpty()?manager.lastInstall:(ready?"已连接 "+QString::fromStdString(s.serial):"设备就绪后可安装 APK、启动或卸载应用。")));
     if(shown!=manager.apps){
+        auto prev=packageList->currentItem()?packageList->currentItem()->text():QString{};
         shown=manager.apps;packageList->clear();packageList->addItems(shown);filter->clear();
+        if(!prev.isEmpty()){
+            auto matches=packageList->findItems(prev,Qt::MatchExactly);
+            if(!matches.isEmpty())packageList->setCurrentItem(matches.first());
+        }
     }
+    updateAppButtons();
     count->setText(QStringLiteral("第三方应用  ·  %1").arg(manager.apps.size()));
     logButton->setEnabled(!manager.engineLog.isEmpty());
     auto val=[](const QString& text){return text.isEmpty()?QStringLiteral("未检测"):text;};
@@ -309,19 +368,64 @@ void MainWindow::syncUi(){
         "\n状态         "+manager.summary);
     if(exitRequested&&!manager.working()&&manager.running()&&s.phase!=Phase::Stopping)exitRequested=false;
 }
+QString MainWindow::selectedPackage() const {
+    if(!packageList)return {};
+    auto selected=packageList->selectedItems();
+    if(!selected.isEmpty())return selected.first()->text();
+    if(auto* item=packageList->currentItem())return item->text();
+    return {};
+}
+void MainWindow::updateAppButtons(){
+    bool hasSelection=manager.canInstall()&&!selectedPackage().isEmpty();
+    if(launchAppBtn)launchAppBtn->setEnabled(hasSelection);
+    if(uninstallAppBtn)uninstallAppBtn->setEnabled(hasSelection);
+}
 void MainWindow::chooseApk(){
+    if(!manager.canInstall())return;
+    auto initial=QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
+    auto file=QFileDialog::getOpenFileName(this,"选择一个 APK",initial,"Android 应用 (*.apk)",nullptr,QFileDialog::DontUseNativeDialog);
+    if(!file.isEmpty())confirmAndInstallApk(file);
+}
+void MainWindow::confirmAndInstallApk(const QString& file){
     if(!manager.canInstall())return;
     auto name=QString::fromStdString(manager.session().avd);
     auto serial=QString::fromStdString(manager.session().serial);
-    auto initial=QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
-    auto file=QFileDialog::getOpenFileName(this,"选择一个 APK",initial,"Android 应用 (*.apk)",nullptr,QFileDialog::DontUseNativeDialog);
-    if(file.isEmpty())return;
     QMessageBox confirm(QMessageBox::Question,"确认安装",{},QMessageBox::Yes|QMessageBox::Cancel,this);
     confirm.setTextFormat(Qt::PlainText);
     confirm.setText("目标设备   "+name+"  ·  "+serial+"\n文件   "+QDir::toNativeSeparators(file)+"\n\n仅首次安装，拒绝覆盖已有应用。");
     confirm.setDefaultButton(QMessageBox::Cancel);confirm.button(QMessageBox::Yes)->setText("安装");
     confirm.button(QMessageBox::Cancel)->setText("取消");
     if(confirm.exec()==QMessageBox::Yes)manager.install(file);
+}
+void MainWindow::confirmAndUninstallSelected(){
+    if(!manager.canInstall())return;
+    auto pkg=selectedPackage();
+    if(pkg.isEmpty())return;
+    auto name=QString::fromStdString(manager.session().avd);
+    auto serial=QString::fromStdString(manager.session().serial);
+    QMessageBox confirm(QMessageBox::Warning,"确认卸载",{},QMessageBox::Yes|QMessageBox::Cancel,this);
+    confirm.setTextFormat(Qt::PlainText);
+    confirm.setText("目标设备   "+name+"  ·  "+serial+"\n包名   "+pkg+"\n\n将从受管虚拟设备卸载该第三方应用，确认继续？");
+    confirm.setDefaultButton(QMessageBox::Cancel);confirm.button(QMessageBox::Yes)->setText("卸载");
+    confirm.button(QMessageBox::Cancel)->setText("取消");
+    if(confirm.exec()==QMessageBox::Yes)manager.uninstallApp(pkg);
+}
+void MainWindow::takeScreenshot(){
+    if(!manager.canInstall())return;
+    auto dir=QStandardPaths::writableLocation(QStandardPaths::PicturesLocation);
+    if(dir.isEmpty())dir=QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+    auto file=dir+"/JoeAndroidEmulator/Joe_"+QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss")+".png";
+    manager.captureScreenshot(file);
+}
+void MainWindow::dragEnterEvent(QDragEnterEvent* e){
+    if(manager.canInstall()&&!singleDroppedApk(e->mimeData()).isEmpty())e->acceptProposedAction();
+}
+void MainWindow::dropEvent(QDropEvent* e){
+    auto file=singleDroppedApk(e->mimeData());
+    if(file.isEmpty()||!manager.canInstall())return;
+    e->acceptProposedAction();
+    selectPage(1);
+    confirmAndInstallApk(file);
 }
 void MainWindow::closeEvent(QCloseEvent* e){
     if(!manager.running()&&!manager.working()){e->accept();return;}

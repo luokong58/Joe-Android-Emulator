@@ -21,6 +21,8 @@ int wmain(int argc,wchar_t** argv) {
     if(error)std::cerr<<"Win32 error "<<error<<"\n";
     CHECK(!error && !job.finished());
     CHECK(job.contains(job.pid()) && !job.contains(GetCurrentProcessId()));
+    auto runningStats=job.stats();
+    CHECK(runningStats.processCount>=1 && runningStats.memoryBytes>0);
     li.byPort[5554].insert(job.pid());
     li.byPort[5555].insert(job.pid());
     CHECK(job.owns(li,5554));
@@ -28,5 +30,6 @@ int wmain(int argc,wchar_t** argv) {
     CHECK(!job.owns(li,5554));
     for(int i=0;i<80&&!job.finished();i++) Sleep(50);
     CHECK(job.finished());
-    std::cout<<"Verified child process isolation\n";
+    CHECK(job.stats().processCount==0);
+    std::cout<<"Verified child process isolation and resource stats\n";
 }

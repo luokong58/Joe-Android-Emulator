@@ -1,10 +1,12 @@
 #include "Host.h"
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
+#define PSAPI_VERSION 2
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
 #include <iphlpapi.h>
+#include <psapi.h>
 #include <algorithm>
 
 namespace joe {
@@ -137,5 +139,25 @@ bool EngineJob::finished() const {
     JOBOBJECT_BASIC_ACCOUNTING_INFORMATION info{};
     return QueryInformationJobObject(job_,JobObjectBasicAccountingInformation,
             &info,sizeof(info),nullptr) && !info.ActiveProcesses;
+}
+JobStats EngineJob::stats() const {
+    JobStats result;
+    if(!job_)return result;
+    constexpr DWORD kMaxPids=64;
+    std::vector<unsigned char> buf(sizeof(JOBOBJECT_BASIC_PROCESS_ID_LIST)+kMaxPids*sizeof(ULONG_PTR));
+    auto* list=reinterpret_cast<JOBOBJECT_BASIC_PROCESS_ID_LIST*>(buf.data());
+    if(!QueryInformationJobObject(job_,JobObjectBasicProcessIdList,list,static_cast<DWORD>(buf.size()),nullptr)){
+        if(GetLastError()!=ERROR_MORE_DATA)return result;
+    }
+    result.processCount=list->NumberOfProcessIdsInList;
+    for(DWORD i=0;i<list->NumberOfProcessIdsInList;++i){
+        Handle proc(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,static_cast<DWORD>(list->ProcessIdList[i])));
+        if(!proc.h)continue;
+        PROCESS_MEMORY_COUNTERS pmc{};
+        if(GetProcessMemoryInfo(proc.h,&pmc,sizeof(pmc))){
+            result.memoryBytes+=static_cast<std::uint64_t>(pmc.WorkingSetSize);
+        }
+    }
+    return result;
 }
 }

@@ -17,12 +17,18 @@ public:
     bool canLaunch() const;
     bool canStop() const;
     bool canInstall() const;
-    QString summary, engineVersion, adbVersion, acceleration, lastError, engineLog, lastInstall;
+    QString summary, engineVersion, adbVersion, acceleration, lastError, engineLog, lastInstall, lastScreenshot;
     QStringList avds, apps, attached;
+    qint64 uptimeSeconds = 0;
+    quint64 engineMemoryMB = 0;
+    quint32 engineProcessCount = 0;
     void configure(Sdk config);
     void start(const QString& name);
     void stop();
     void install(const QString& path);
+    void launchApp(const QString& packageName);
+    void uninstallApp(const QString& packageName);
+    void captureScreenshot(const QString& savePath);
     void refreshApps();
     void inspect();
 signals:
@@ -30,6 +36,7 @@ signals:
     void journal(QString line);
     void settingsValid();
     void ended();
+    void screenshotSaved(QString path);
 private:
     using Callback=Runner::Callback;
     using Next=std::function<void()>;
@@ -37,6 +44,7 @@ private:
     EngineJob job;
     QTimer timer;
     QElapsedTimer elapsed;
+    QElapsedTimer sessionClock;
     Sdk paths;
     Session current;
     bool active=false, busy=false, accelerated=false, stopPending=false;
@@ -49,7 +57,9 @@ private:
     void finish(QString message={},bool failed=false);
     void setBusy(Phase phase,const QString& message);
     void adb(QStringList args,Callback done,int timeout=7000);
+    void adbBinary(QStringList args,Runner::BinaryCallback done,int timeout=15000);
     void target(QStringList args,Callback done,int timeout=7000);
+    void updateMetrics();
     void snapshot(std::function<void(std::vector<Device>)> done);
     void checkOther(int index);
     void launch();

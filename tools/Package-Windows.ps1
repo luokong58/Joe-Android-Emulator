@@ -2,7 +2,7 @@ param(
     [string]$BuildDir='out\win64',
     [string]$QtRoot='.deps\Qt',
     [string]$Redist='',
-    [string]$Name='Joe-Android-Emulator-1.0.0-win-x64'
+    [string]$Name='Joe-Android-Emulator-1.1.0-win-x64'
 )
 $ErrorActionPreference='Stop'
 if($Name -notmatch '^[a-zA-Z0-9][a-zA-Z0-9._-]+$'){ throw 'Invalid output name' }
@@ -31,5 +31,6 @@ foreach($path in @('Qt6Core.dll','Qt6Gui.dll','Qt6Widgets.dll','platforms\qwindo
 }
 $forbidden=Get-ChildItem -LiteralPath $stage -Recurse -File | Where-Object {$_.Name -match '^(adb|emulator.*|qemu.*)\.exe$|\.(img|ini|apk|avd|key|log|p12)$'}
 if($forbidden){throw 'Unexpected Android or user files found'}
+Add-Type -AssemblyName System.IO.Compression.FileSystem
 [IO.Compression.ZipFile]::CreateFromDirectory($stage,"$stage.zip",[IO.Compression.CompressionLevel]::Optimal,$true)
 Get-FileHash -LiteralPath "$stage.zip" | Format-List Path,Hash

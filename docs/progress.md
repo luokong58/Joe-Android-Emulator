@@ -43,3 +43,22 @@ Qt Widgets 主窗口与四个页面已接入。Windows 原生窗口中文显示�
   - 第 3 轮：就绪 5.11s（峰值 QEMU 1253.7 MB / Joe 71.3 MB），停机 21.34s；`adb devices -l` 为空，无残留进程，5554/5555 释放，ADB PID 17148 不变。
 - 系统环境：VBS 维持为 2，未改动 Windows 系统功能、BIOS 或全局环境变量。
 - 仍保留“未验证”项：Windows 10 x64 尚未实测；对外公开分发许可尚未完成正式法务评审。
+
+## 2026-12-12 · M8 · V1.1.0 应用与快捷控制发布及真机验收通过
+
+在完整保留 V1.0 四项核心架构决策（单实例、独立窗口、已有 AVD、默认不覆盖安装）的前提下，完成 V1.1.0 功能交付与真机 GUI 端到端验收：
+
+- 新增能力：
+  - **实时资源监控**：基于 Windows Job Object (`JobObjectBasicProcessIdList` + `K32GetProcessMemoryInfo`) 只读统计受管引擎总工作集内存、进程数与运行时长，在「虚拟设备」页每 2 秒刷新，停止后归零。
+  - **一键截图**：通过 `Runner::runBinary` + `adb -s <serial> exec-out screencap -p` 无损读取 PNG 字节并校验 PNG 文件头，一键保存到 `%USERPROFILE%\Pictures\JoeAndroidEmulator\Joe_*.png`，并提供「截图目录」快捷打开按钮。
+  - **应用启动与安全卸载**：在「应用管理」页新增「启动应用」（严格校验包名且仅限第三方列表）与「卸载应用」（二次确认弹窗、核对目标序列号与包名、卸载后自动刷新列表），同步支持双击包名启动。
+  - **拖拽安装 APK**：主窗口支持拖入单个本地 `.apk` 文件，自动切换至「应用管理」并复用安装确认框（仍默认传递 `-R` 拒绝覆盖）。
+  - **打包脚本兼容性修复**：`tools/Package-Windows.ps1` 补齐 `System.IO.Compression.FileSystem` 程序集加载，兼容 Windows PowerShell 5.1 与 PowerShell 7。
+- 构建与单元测试：Release x64 零警告编译通过，CTest 扩充后 **5/5** 全量通过（耗时 1.26s），覆盖 `EngineJob::stats()`、包名校验、二进制 PNG 流读取、未配置写操作拦截与新增 GUI 按钮初始状态。
+- 正式发布包：`outputs\Joe-Android-Emulator-1.1.0-win-x64.zip`（SHA-256 `E7E66E574AF639C84568077E478BDD4872F0692212D1F29BCF1A7A5E9C7A9AA7`），经自动依赖与禁带文件校验通过。
+- 真机 GUI 端到端验收（`Joe_API_35`，Android 15 API 35 x86_64）：
+  - 冷启动至就绪 `15.29s`，实时资源条动态更新（`00:00:14 · 2150 MB · 5 进程` → `00:00:16 · 2560 MB · 5 进程`）。
+  - 一键截图保存有效 PNG（`Joe_20261212-225227.png`，`1328880 bytes`，分辨率 `1080×2280`）。
+  - 经 GUI 安装临时测试包 `dev.joe.emulator.appverify` 成功；选中 `com.github.kr328.clash` 点击「启动应用」确认启动请求；选中 `dev.joe.emulator.appverify` 点击「卸载应用」经二次确认成功卸载并经 `adb shell pm list packages -3` 核实已移除。
+  - 点击「停止设备」`21.26s` 内确认退出，实时监控归零，无残留 `emulator`/`qemu-system-x86_64` 进程，5554/5555 监听释放，ADB 服务 PID `17148` 不变，VBS 维持为 `2`，主窗口退出码 `0`。
+  - 注：拖拽 `.apk` 放置事件已完成代码与校验接入，但未通过自动化拖拽模拟实测，建议您在桌面手动拖入一个 `.apk` 做一次体感验收。

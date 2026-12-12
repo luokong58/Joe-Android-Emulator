@@ -14,6 +14,10 @@ struct Listeners {
 };
 Listeners listeners();
 std::wstring quoteArg(const std::wstring& arg);
+struct JobStats {
+    std::uint64_t memoryBytes = 0;
+    std::uint32_t processCount = 0;
+};
 class EngineJob final {
 public:
     EngineJob()=default;
@@ -26,6 +30,7 @@ public:
     bool owns(const Listeners&, int port) const;
     bool contains(unsigned long pid) const;
     bool finished() const;
+    JobStats stats() const;
     unsigned long pid() const {return pid_;}
 private:
     void* job_ = nullptr;
