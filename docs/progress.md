@@ -62,3 +62,23 @@ Qt Widgets 主窗口与四个页面已接入。Windows 原生窗口中文显示�
   - 经 GUI 安装临时测试包 `dev.joe.emulator.appverify` 成功；选中 `com.github.kr328.clash` 点击「启动应用」确认启动请求；选中 `dev.joe.emulator.appverify` 点击「卸载应用」经二次确认成功卸载并经 `adb shell pm list packages -3` 核实已移除。
   - 点击「停止设备」`21.26s` 内确认退出，实时监控归零，无残留 `emulator`/`qemu-system-x86_64` 进程，5554/5555 监听释放，ADB 服务 PID `17148` 不变，VBS 维持为 `2`，主窗口退出码 `0`。
   - 注：拖拽 `.apk` 放置事件已完成代码与校验接入，但未通过自动化拖拽模拟实测，建议您在桌面手动拖入一个 `.apk` 做一次体感验收。
+
+## 2026-12-12 · M9 · V1.2.0 模拟器桌面与高级配置发布及真机验收通过
+
+按 [V2.0-roadmap-review.md](V2.0-roadmap-review.md) 批准路线，在不改动底层引擎、不修改原始 AVD 配置的前提下完成 V1.2.0 交付与真机 GUI 全量验收：
+
+- 新增能力：
+  - **AVD 硬件参数只读解析与宿主机内存监测**：新增 `readAvdProfile` / `parseAvdConfigText` 与 `hostMemory()`，在「虚拟设备」页实时展示 `[AOSP]/[Google Play]`、API、ABI、分辨率/DPI、默认内存/核数及宿主机可用内存（`< 3.5 GB` 温和预警）。
+  - **高级启动配置持久化**：支持在界面配置图形模式（`auto` / `host` / `swiftshader_indirect`）、内存覆写（默认 / `2048` / `3072` / `4096 MB`）、CPU 核数（默认 / `2` / `4` / `6` 核）、冷启动（`-no-snapshot-load`）与静音启动（`-no-audio`），保存至用户级 INI，运行中自动锁定，绝不修改 `.avd\config.ini`。
+  - **模拟器应用桌面（真实图标与名称网格，免 Root）**：
+    - 内置自研 4.4 KB 零 Root 元数据辅助程序 `src/android/appmeta/JoeAppMeta.java`（编译为 `joe-appmeta.dex` 并嵌入 Qt 资源），通过 `app_process` 批量调用系统 `PackageManager` 光栅化 96×96 PNG 真实图标（原生支持 Adaptive Icon / WebP / VectorDrawable）并读取本地化中文/英文名称与版本号，按 `apkPath` 缓存至本地 `appcache`；同时保留宿主机 `aapt2` + 彩色圆角首字母图标兜底链。
+    - 「应用桌面」页默认采用圆角图标网格并支持一键切换详细列表，支持按应用名或包名搜索、单击/双击启动、右键菜单、查看应用详情及安装/卸载后自动刷新桌面。
+- 构建与单元测试：Release x64 零警告编译通过，CTest **5/5** 全量通过（`1.28s`），覆盖 `hostMemory()`、AVD 配置解析、启动参数白名单校验、`pm list packages -3 -f` / `META`（含空图标尾随制表符回归）/ `aapt2` 解析、内嵌 DEX 资源与 V1.2 新增界面控件。
+- 正式发布包：`outputs\Joe-Android-Emulator-1.2.0-win-x64.zip`（SHA-256：`35CC8B77DB892E05542F8E291C6FA1974C537EF9E68779F5BDE3A228E6BCE7F0`）。
+- 真机 GUI 全量验收（`Joe_API_35`，Android 15 API 35 x86_64）：
+  - AVD 硬件信息展示：`[AOSP] · API 35 · x86_64 · 1080×2280 @ 440dpi · 默认 2G · 4 核`，宿主机可用内存 `7.0 / 15.6 GB`。
+  - 冷启动（`gpu=auto`, `-no-snapshot-load`）：`15.25s–17.29s` 就绪，引擎日志确认 `gles_mode_selected:host` 且无快照加载。
+  - 真实图标与名称提取：`com.github.kr328.clash` 提取 `96×96` PNG（`2189 bytes`）与名称 `Clash for Android`（`2.5.12.premium`）；自制测试包提取名称 `Joe Device Check`（`1.0`）。
+  - 搜索（按应用名 `Clash` 与按包名 `kr328` 均命中）、网格/列表视图切换、点击启动 `Clash for Android`、安装 `dev.joe.emulator.deskthree` 后桌面自动刷新出现、卸载后自动移除均验证通过。
+  - 软件渲染回退启动（`gpu=swiftshader_indirect`, `-no-snapshot-load`）：`21.30s` 就绪，引擎日志确认 `vulkan_mode_selected:swiftshader gles_mode_selected:swiftshader` 与 `Google SwiftShader`。
+  - 终验不变量：`Joe_API_35.avd\config.ini` SHA-256 全程零变化（`EB70C19157EB7181B95A3D0A6C50FEA1C0E1195E566A313744C317782CCD1044`）；停机 `21.19s` 确认退出，残留进程 `0`，5554/5555 监听 `0`，ADB PID `17148` 不变，VBS 维持为 `2`，主窗口退出码 `0`。

@@ -12,6 +12,9 @@ public:
     explicit Manager(QObject* parent=nullptr);
     const Session& session() const {return current;}
     const Sdk& sdk() const {return paths;}
+    const LaunchOptions& launchOptions() const {return options;}
+    void setLaunchOptions(const LaunchOptions& opt);
+    AvdProfile avdProfile(const QString& name) const {return profiles.value(name);}
     bool running() const {return active;}
     bool working() const {return busy;}
     bool canLaunch() const;
@@ -19,6 +22,7 @@ public:
     bool canInstall() const;
     QString summary, engineVersion, adbVersion, acceleration, lastError, engineLog, lastInstall, lastScreenshot;
     QStringList avds, apps, attached;
+    QVector<AppEntry> appEntries;
     qint64 uptimeSeconds = 0;
     quint64 engineMemoryMB = 0;
     quint32 engineProcessCount = 0;
@@ -46,9 +50,14 @@ private:
     QElapsedTimer elapsed;
     QElapsedTimer sessionClock;
     Sdk paths;
+    LaunchOptions options;
+    QMap<QString, AvdProfile> profiles;
+    QMap<QString, QString> packageApkPaths;
     Session current;
     bool active=false, busy=false, accelerated=false, stopPending=false;
     bool polling=false;
+    bool metaDexPushed=false;
+    bool metaFetching=false;
     Next pendingAction;
     bool afterPoll(Next action);
     void finishPoll();
@@ -68,6 +77,11 @@ private:
     void unavailable(QString reason);
     void checkBoot();
     void readApps();
+    void rebuildEntriesFromCache();
+    void fetchMissingMetadata(QStringList missing, unsigned long long gen);
+    void runDexMetadataQuery(QStringList missing, unsigned long long gen);
+    void fetchAaptFallback(QStringList remaining, unsigned long long gen);
+    QString appCacheDir() const;
     void checkExited();
     bool owns() const;
     QString serial() const;

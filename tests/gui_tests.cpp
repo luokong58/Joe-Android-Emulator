@@ -13,10 +13,15 @@ int main(int argc,char** argv) {
     QTest::mouseClick(b("nav0"),Qt::LeftButton);
     if(!b("start")->isVisible()||b("stop")->isEnabled()||b("screenshot")->isEnabled()||b("openShots")->isEnabled())return 2;
     auto* rt=w.findChild<QLabel*>("runtimeInfo");
-    if(!rt||!rt->text().contains("未运行"))return 2;
+    auto* hram=w.findChild<QLabel*>("hostRam");
+    auto* gpu=w.findChild<QComboBox*>("gpuCombo");
+    auto* cold=w.findChild<QCheckBox*>("coldBootCheck");
+    if(!rt||!rt->text().contains("未运行")||!hram||!gpu||!cold)return 2;
     w.grab().save("device.png");
     QTest::mouseClick(b("nav1"),Qt::LeftButton);
-    if(!b("install")->isVisible()||b("reload")->isEnabled()||b("launchApp")->isEnabled()||b("uninstallApp")->isEnabled())return 3;
+    if(!b("install")->isVisible()||b("reload")->isEnabled()||b("launchApp")->isEnabled()||b("appDetail")->isEnabled()||b("uninstallApp")->isEnabled())return 3;
+    QTest::mouseClick(b("viewToggle"),Qt::LeftButton);
+    QTest::mouseClick(b("viewToggle"),Qt::LeftButton);
     QTest::mouseClick(b("nav2"),Qt::LeftButton);
     if(w.findChild<QPlainTextEdit*>("logs")->toPlainText().isEmpty())return 4;
     QTest::mouseClick(b("nav3"),Qt::LeftButton);

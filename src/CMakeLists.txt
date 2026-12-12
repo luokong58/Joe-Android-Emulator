@@ -6,6 +6,11 @@ qt_standard_project_setup()
 add_library(joe_android android/Sdk.cpp)
 target_include_directories(joe_android PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(joe_android PUBLIC Qt6::Core)
+qt_add_resources(joe_android "joe_appmeta_res"
+    PREFIX "/joe"
+    BASE "android/appmeta"
+    FILES "android/appmeta/joe-appmeta.dex"
+)
 add_library(joe_application application/Manager.cpp application/Manager.h)
 target_link_libraries(joe_application PUBLIC joe_android joe_host joe_domain)
 add_library(joe_ui ui/MainWindow.h ui/MainWindow.cpp)

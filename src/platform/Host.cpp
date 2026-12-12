@@ -160,4 +160,15 @@ JobStats EngineJob::stats() const {
     }
     return result;
 }
+HostMemoryInfo hostMemory() {
+    HostMemoryInfo info;
+    MEMORYSTATUSEX ms{};
+    ms.dwLength=sizeof(ms);
+    if(GlobalMemoryStatusEx(&ms)){
+        info.valid=true;
+        info.totalMB=static_cast<std::uint64_t>(ms.ullTotalPhys)/(1024ULL*1024ULL);
+        info.availableMB=static_cast<std::uint64_t>(ms.ullAvailPhys)/(1024ULL*1024ULL);
+    }
+    return info;
+}
 }

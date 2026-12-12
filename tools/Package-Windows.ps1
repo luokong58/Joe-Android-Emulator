@@ -2,7 +2,7 @@ param(
     [string]$BuildDir='out\win64',
     [string]$QtRoot='.deps\Qt',
     [string]$Redist='',
-    [string]$Name='Joe-Android-Emulator-1.1.0-win-x64'
+    [string]$Name='Joe-Android-Emulator-1.2.0-win-x64'
 )
 $ErrorActionPreference='Stop'
 if($Name -notmatch '^[a-zA-Z0-9][a-zA-Z0-9._-]+$'){ throw 'Invalid output name' }

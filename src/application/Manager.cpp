@@ -3,6 +3,8 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QStandardPaths>
@@ -23,6 +25,14 @@ Manager::Manager(QObject* parent):QObject(parent) {
     connect(&timer,&QTimer::timeout,this,&Manager::monitor);
 }
 QString Manager::serial() const{return QString::fromStdString(current.serial);}
+void Manager::setLaunchOptions(const LaunchOptions& opt){
+    if(active||busy)return;
+    options=normalizeLaunchOptions(opt);
+    emit changed();
+}
+QString Manager::appCacheDir() const {
+    return QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)+QStringLiteral("/appcache");
+}
 bool Manager::canLaunch() const {
     return !busy && !active && accelerated && current.phase==Phase::Idle && !avds.empty();
 }
@@ -65,7 +75,7 @@ void Manager::finish(QString message,bool failed){
 void Manager::configure(Sdk config){
     if(active||busy)return;
     paths={cleanPath(config.root),cleanPath(config.avdHome)};
-    avds.clear();apps.clear();attached.clear();lastInstall.clear();
+    avds.clear();profiles.clear();apps.clear();appEntries.clear();packageApkPaths.clear();attached.clear();lastInstall.clear();
     engineVersion.clear();adbVersion.clear();acceleration.clear();accelerated=false;
     current=Session{};
     auto issue=paths.check();
@@ -92,6 +102,8 @@ void Manager::configure(Sdk config){
                 runner.run(paths.emulator(),{"-list-avds"},paths.environment(),15000,[this](Result list){
                     if(!list.ok()){finish(errorSummary("读取设备失败",list),true);return;}
                     avds=parseAvds(list.out);
+                    profiles.clear();
+                    for(const auto& name:avds)profiles.insert(name,readAvdProfile(paths,name));
                     current.phase=Phase::Idle;
                     emit settingsValid();
                     if(avds.empty())finish("未找到 AVD。请选择包含设备 .ini 文件的目录，或先在外部创建设备。",true);
@@ -190,16 +202,23 @@ void Manager::launch(){
     if(!QDir().mkpath(logs)){current.phase=Phase::Idle;finish("无法创建引擎日志目录。",true);return;}
     engineLog=logs+"/"+QUuid::createUuid().toString(QUuid::Id128)+".log";
     auto env=paths.winEnvironment();
+    auto launchArgs=buildLaunchArguments(QString::fromStdString(current.avd).toStdWString(),port,options);
     auto rc=job.launch(QDir::toNativeSeparators(paths.emulator()).toStdWString(),
-        {L"-avd",QString::fromStdString(current.avd).toStdWString(),L"-port",std::to_wstring(port),
-         L"-accel",L"on",L"-gpu",L"auto"},
-         QDir::toNativeSeparators(QFileInfo(paths.emulator()).absolutePath()).toStdWString(),
-         env,QDir::toNativeSeparators(engineLog).toStdWString());
+        launchArgs,
+        QDir::toNativeSeparators(QFileInfo(paths.emulator()).absolutePath()).toStdWString(),
+        env,QDir::toNativeSeparators(engineLog).toStdWString());
     if(rc){current.phase=Phase::Idle;finish(QStringLiteral("引擎启动失败，Windows 错误 %1。").arg(rc),true);return;}
-    active=true;stopPending=false;elapsed.start();sessionClock.start();timer.start();
+    active=true;stopPending=false;metaDexPushed=false;metaFetching=false;
+    elapsed.start();sessionClock.start();timer.start();
     updateMetrics();
     current.phase=Phase::Waiting;
-    emit journal(QStringLiteral("已启动引擎 PID %1 · %2").arg(job.pid()).arg(serial()));
+    QStringList optTags;
+    optTags<<QStringLiteral("gpu=%1").arg(options.gpuMode);
+    if(options.memoryMb>0)optTags<<QStringLiteral("ram=%1MB").arg(options.memoryMb);
+    if(options.cores>0)optTags<<QStringLiteral("cores=%1").arg(options.cores);
+    if(options.coldBoot)optTags<<QStringLiteral("冷启动");
+    if(options.noAudio)optTags<<QStringLiteral("静音");
+    emit journal(QStringLiteral("已启动引擎 PID %1 · %2（%3）").arg(job.pid()).arg(serial(),optTags.join(QStringLiteral(", "))));
     finish("正在等待 ADB 连接…");
 }
 bool Manager::owns() const {return active && job.owns(listeners(),port);}
@@ -241,10 +260,10 @@ void Manager::checkExited(){
         timer.stop();
         bool requested=stopPending;
         bool booted=!current.transport.empty();
-        active=false;stopPending=false;
+        active=false;stopPending=false;metaDexPushed=false;metaFetching=false;
         updateMetrics();
         current=Session{};current.phase=Phase::Idle;
-        apps.clear();lastInstall.clear();
+        apps.clear();appEntries.clear();packageApkPaths.clear();lastInstall.clear();
         finish(requested?"目标设备已停止。":booted?"设备窗口已关闭。":"引擎在连接前退出，请查看引擎日志。",!requested&&!booted);
         emit ended();
     });
@@ -285,15 +304,202 @@ void Manager::checkBoot(){
         });
     });
 }
+void Manager::rebuildEntriesFromCache(){
+    const QString dir=appCacheDir();
+    appEntries.clear();
+    appEntries.reserve(apps.size());
+    for(const auto& pkg:apps){
+        AppEntry entry;
+        entry.packageName=pkg;
+        entry.apkPath=packageApkPaths.value(pkg);
+        QFile metaFile(dir+QStringLiteral("/")+pkg+QStringLiteral(".json"));
+        if(metaFile.open(QIODevice::ReadOnly)){
+            auto doc=QJsonDocument::fromJson(metaFile.readAll());
+            auto obj=doc.object();
+            if(obj.value(QStringLiteral("apkPath")).toString()==entry.apkPath){
+                entry.label=obj.value(QStringLiteral("label")).toString();
+                entry.versionName=obj.value(QStringLiteral("versionName")).toString();
+                entry.versionCode=obj.value(QStringLiteral("versionCode")).toVariant().toLongLong();
+                if(obj.value(QStringLiteral("hasIcon")).toBool()){
+                    auto pngPath=dir+QStringLiteral("/")+pkg+QStringLiteral(".png");
+                    if(QFileInfo(pngPath).isFile())entry.iconPath=pngPath;
+                }
+            }
+        }
+        appEntries.append(std::move(entry));
+    }
+    std::sort(appEntries.begin(),appEntries.end(),[](const AppEntry& a,const AppEntry& b){
+        return a.displayName().compare(b.displayName(),Qt::CaseInsensitive)<0;
+    });
+}
 void Manager::readApps(){
-    target({"shell","pm","list","packages","-3"},[this](Result r){
+    target({"shell","pm","list","packages","-3","-f"},[this](Result r){
         if(!r.ok()||r.out.contains("Exception")||r.out.contains("Error:")){
             finish(errorSummary("应用列表查询失败",r),true);return;
         }
         if(!owns()){unavailable("查询结束时无法确认目标归属。");return;}
-        apps=packages(r.out);
+        packageApkPaths=parsePackagesWithPaths(r.out);
+        apps=packageApkPaths.keys();
+        apps.sort(Qt::CaseInsensitive);
+        rebuildEntriesFromCache();
+
+        QStringList missing;
+        const QString dir=appCacheDir();
+        for(const auto& pkg:apps){
+            bool cached=false;
+            QFile metaFile(dir+QStringLiteral("/")+pkg+QStringLiteral(".json"));
+            if(metaFile.open(QIODevice::ReadOnly)){
+                auto obj=QJsonDocument::fromJson(metaFile.readAll()).object();
+                if(obj.value(QStringLiteral("apkPath")).toString()==packageApkPaths.value(pkg)){
+                    cached=true;
+                }
+            }
+            if(!cached)missing.append(pkg);
+        }
+
+        const auto gen=current.generation;
         finish(QStringLiteral("设备已就绪 · %1 个第三方应用").arg(apps.size()));
+        if(!missing.isEmpty()&&!metaFetching){
+            fetchMissingMetadata(std::move(missing),gen);
+        }
     },15000);
+}
+void Manager::fetchMissingMetadata(QStringList missing, unsigned long long gen){
+    if(missing.isEmpty()||!active||gen!=current.generation||!owns())return;
+    metaFetching=true;
+    const QString dir=appCacheDir();
+    QDir().mkpath(dir);
+
+    if(metaDexPushed){
+        runDexMetadataQuery(std::move(missing),gen);
+        return;
+    }
+
+    QFile resDex(QStringLiteral(":/joe/joe-appmeta.dex"));
+    const QString localDex=dir+QStringLiteral("/joe-appmeta.dex");
+    if(!resDex.open(QIODevice::ReadOnly)){
+        fetchAaptFallback(std::move(missing),gen);
+        return;
+    }
+    const QByteArray dexBytes=resDex.readAll();
+    QSaveFile outDex(localDex);
+    if(!outDex.open(QIODevice::WriteOnly)||outDex.write(dexBytes)!=dexBytes.size()||!outDex.commit()){
+        fetchAaptFallback(std::move(missing),gen);
+        return;
+    }
+
+    target({"push",QDir::toNativeSeparators(localDex),"/data/local/tmp/joe-appmeta.dex"},
+           [this,missing=std::move(missing),gen](Result r) mutable {
+               if(!active||gen!=current.generation||!owns()){metaFetching=false;return;}
+               if(!r.ok()){
+                   fetchAaptFallback(std::move(missing),gen);
+                   return;
+               }
+               metaDexPushed=true;
+               runDexMetadataQuery(std::move(missing),gen);
+           },15000);
+}
+void Manager::runDexMetadataQuery(QStringList missing, unsigned long long gen){
+    if(missing.isEmpty()||!active||gen!=current.generation||!owns()){metaFetching=false;return;}
+    QStringList args{"shell","CLASSPATH=/data/local/tmp/joe-appmeta.dex","app_process",
+                     "/system/bin","dev.joe.meta.JoeAppMeta"};
+    for(const auto& pkg:missing){
+        if(isValidPackageName(pkg))args.append(pkg);
+    }
+    target(std::move(args),[this,missing,gen](Result r){
+        if(!active||gen!=current.generation||!owns()){metaFetching=false;return;}
+        auto parsed=parseAppMetaOutput(r.out);
+        if(!r.ok()||parsed.isEmpty()){
+            fetchAaptFallback(missing,gen);
+            return;
+        }
+        const QString dir=appCacheDir();
+        QDir().mkpath(dir);
+        QStringList stillMissing;
+        for(const auto& pkg:missing){
+            if(!parsed.contains(pkg)){
+                stillMissing.append(pkg);
+                continue;
+            }
+            const auto& rec=parsed[pkg];
+            bool hasIcon=false;
+            if(isPngImage(rec.iconPng)){
+                QSaveFile pngFile(dir+QStringLiteral("/")+pkg+QStringLiteral(".png"));
+                if(pngFile.open(QIODevice::WriteOnly)&&pngFile.write(rec.iconPng)==rec.iconPng.size()&&pngFile.commit()){
+                    hasIcon=true;
+                }
+            }
+            QJsonObject obj;
+            obj.insert(QStringLiteral("apkPath"),packageApkPaths.value(pkg));
+            obj.insert(QStringLiteral("label"),rec.label);
+            obj.insert(QStringLiteral("versionName"),rec.versionName);
+            obj.insert(QStringLiteral("versionCode"),static_cast<double>(rec.versionCode));
+            obj.insert(QStringLiteral("hasIcon"),hasIcon);
+            QSaveFile metaFile(dir+QStringLiteral("/")+pkg+QStringLiteral(".json"));
+            if(metaFile.open(QIODevice::WriteOnly)){
+                metaFile.write(QJsonDocument(obj).toJson(QJsonDocument::Compact));
+                metaFile.commit();
+            }
+        }
+        rebuildEntriesFromCache();
+        emit changed();
+        if(!stillMissing.isEmpty()){
+            fetchAaptFallback(stillMissing,gen);
+        }else{
+            metaFetching=false;
+        }
+    },25000);
+}
+void Manager::fetchAaptFallback(QStringList remaining, unsigned long long gen){
+    if(remaining.isEmpty()||!active||gen!=current.generation||!owns()){metaFetching=false;return;}
+    const QString aapt2=findAapt2(paths.root);
+    if(aapt2.isEmpty()){metaFetching=false;return;}
+
+    const QString pkg=remaining.takeFirst();
+    const QString remotePath=packageApkPaths.value(pkg);
+    if(remotePath.isEmpty()){
+        fetchAaptFallback(std::move(remaining),gen);
+        return;
+    }
+    const QString dir=appCacheDir();
+    QDir().mkpath(dir);
+    const QString tmpApk=dir+QStringLiteral("/tmp-")+pkg+QStringLiteral(".apk");
+    QFile::remove(tmpApk);
+
+    target({"pull",remotePath,QDir::toNativeSeparators(tmpApk)},
+           [this,pkg,remotePath,tmpApk,aapt2,remaining=std::move(remaining),gen](Result pullRes) mutable {
+               if(!active||gen!=current.generation||!owns()){
+                   QFile::remove(tmpApk);metaFetching=false;return;
+               }
+               if(!pullRes.ok()||!QFileInfo(tmpApk).isFile()){
+                   QFile::remove(tmpApk);
+                   fetchAaptFallback(std::move(remaining),gen);
+                   return;
+               }
+               runner.run(aapt2,{"dump","badging",QDir::toNativeSeparators(tmpApk)},
+                          paths.environment(),10000,
+                          [this,pkg,remotePath,tmpApk,remaining=std::move(remaining),gen](Result dumpRes) mutable {
+                              QFile::remove(tmpApk);
+                              if(!active||gen!=current.generation||!owns()){metaFetching=false;return;}
+                              if(dumpRes.ok()){
+                                  auto info=parseAapt2Badging(dumpRes.out);
+                                  QJsonObject obj;
+                                  obj.insert(QStringLiteral("apkPath"),remotePath);
+                                  obj.insert(QStringLiteral("label"),info.label);
+                                  obj.insert(QStringLiteral("versionName"),info.versionName);
+                                  obj.insert(QStringLiteral("versionCode"),static_cast<double>(info.versionCode));
+                                  obj.insert(QStringLiteral("hasIcon"),false);
+                                  QSaveFile metaFile(appCacheDir()+QStringLiteral("/")+pkg+QStringLiteral(".json"));
+                                  if(metaFile.open(QIODevice::WriteOnly)){
+                                      metaFile.write(QJsonDocument(obj).toJson(QJsonDocument::Compact));
+                                      metaFile.commit();
+                                  }
+                                  rebuildEntriesFromCache();
+                                  emit changed();
+                              }
+                              fetchAaptFallback(std::move(remaining),gen);
+                          });
+           },20000);
 }
 void Manager::refreshApps(){
     if(!canInstall())return;

@@ -9,6 +9,8 @@
 #include <QFileDialog>
 #include <QFormLayout>
 #include <QHBoxLayout>
+#include <QImage>
+#include <QMenu>
 #include <QMessageBox>
 #include <QMimeData>
 #include <QPainter>
@@ -76,6 +78,40 @@ QString singleDroppedApk(const QMimeData* mime){
     auto file=urls.first().toLocalFile();
     return file.endsWith(QStringLiteral(".apk"),Qt::CaseInsensitive)?file:QString{};
 }
+QIcon makeRoundedAppIcon(const AppEntry& entry){
+    constexpr int sz=96;
+    QPixmap pm(sz,sz);
+    pm.fill(Qt::transparent);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing,true);
+    p.setRenderHint(QPainter::SmoothPixmapTransform,true);
+    QPainterPath clip;
+    clip.addRoundedRect(QRectF(2,2,sz-4,sz-4),22,22);
+    p.setClipPath(clip);
+
+    QImage img;
+    if(!entry.iconPath.isEmpty()&&img.load(entry.iconPath)&&!img.isNull()){
+        p.drawImage(QRect(2,2,sz-4,sz-4),img);
+    }else{
+        static const QList<QColor> palette={
+            QColor("#0F766E"),QColor("#1D4ED8"),QColor("#0369A1"),
+            QColor("#6D28D9"),QColor("#B45309"),QColor("#BE123C")
+        };
+        const auto h=qHash(entry.packageName);
+        QColor base=palette.at(static_cast<int>(h%palette.size()));
+        QLinearGradient grad(0,0,sz,sz);
+        grad.setColorAt(0,base.lighter(118));
+        grad.setColorAt(1,base.darker(112));
+        p.fillRect(0,0,sz,sz,grad);
+        p.setPen(Qt::white);
+        QFont f(QStringLiteral("Microsoft YaHei UI"),34,QFont::Bold);
+        p.setFont(f);
+        auto ch=entry.displayName().trimmed().left(1).toUpper();
+        if(ch.isEmpty())ch=QStringLiteral("A");
+        p.drawText(QRect(0,0,sz,sz),Qt::AlignCenter,ch);
+    }
+    return QIcon(pm);
+}
 QString phaseName(Phase phase){
     switch(phase){
     case Phase::Missing:return "待配置";
@@ -139,10 +175,12 @@ QPushButton[role="nav"]:checked{background:#214A5D;color:white;font-weight:600;}
 QLineEdit,QComboBox,QListWidget,QPlainTextEdit{background:white;border:1px solid #CFDAE2;border-radius:8px;selection-background-color:#087963;padding:8px;}
 QLineEdit:focus,QComboBox:focus,QPushButton:focus{border:1px solid #399D91;}
 QLineEdit:disabled,QComboBox:disabled{color:#63798A;background:#F0F4F7;}
-QComboBox{font:600 16px "Segoe UI","Microsoft YaHei UI";padding:8px 12px;}
+QComboBox{font:600 15px "Segoe UI","Microsoft YaHei UI";padding:7px 12px;}
 QComboBox QAbstractItemView{background:white;outline:none;}
-QListWidget::item{padding:10px;border-bottom:1px solid #EEF2F5;}
-QListWidget::item:selected{background:#E3F4F0;color:#076854;}
+QCheckBox{spacing:7px;font-size:13px;color:#17354A;}
+QListWidget::item{padding:8px;border-radius:10px;}
+QListWidget::item:hover{background:#EEF5F7;}
+QListWidget::item:selected{background:#DFF3EE;color:#076854;border:1px solid #96D4C4;}
 QPlainTextEdit{background:#112D40;color:#D8F1ED;font:13px "Consolas","Microsoft YaHei UI";border:0;padding:12px;}
 )QSS";
 }
@@ -161,7 +199,7 @@ MainWindow::MainWindow(const QString& sdk,const QString& avdHome):
     brand->addLayout(text,1);left->addLayout(brand);left->addSpacing(25);
     left->addWidget(label("   工作区","section"));left->addSpacing(2);
     auto group=new QButtonGroup(this);
-    const QStringList names={"虚拟设备","应用管理","运行诊断","环境设置"};
+    const QStringList names={"虚拟设备","应用桌面","运行诊断","环境设置"};
     for(int i=0;i<names.size();i++){
         auto navBtn=button("   "+names.at(i),"nav","nav");
         navBtn->setObjectName("nav"+QString::number(i));navBtn->setCheckable(true);
@@ -170,7 +208,7 @@ MainWindow::MainWindow(const QString& sdk,const QString& avdHome):
         connect(navBtn,&QPushButton::clicked,this,[this,i]{selectPage(i);});
     }
     left->addStretch();sideStatus=label("","sideStatus");left->addWidget(sideStatus);
-    left->addWidget(label("  v1.1.0    /    Windows x64","caption"));
+    left->addWidget(label("  v1.2.0    /    Windows x64","caption"));
     pages=new QStackedWidget;row->addWidget(pages,1);
     pages->addWidget(devicePage());pages->addWidget(appsPage());
     pages->addWidget(diagnosticsPage());pages->addWidget(settingsPage());
@@ -184,6 +222,7 @@ MainWindow::MainWindow(const QString& sdk,const QString& avdHome):
         else selectPage(0);
     });
     connect(&manager,&Manager::ended,this,[this]{if(exitRequested)QTimer::singleShot(0,this,&QWidget::close);});
+    loadLaunchOptions();
     auto root=sdk.isEmpty()?prefs.value("sdk").toString():sdk;
     if(root.isEmpty())root=Sdk::detect();
     auto avd=sdk.isEmpty()&&avdHome.isEmpty()?prefs.value("avd").toString():avdHome;
@@ -206,17 +245,60 @@ QWidget* MainWindow::devicePage(){
     selector=new QComboBox;selector->setObjectName("avds");selector->setMinimumWidth(190);
     selector->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
     selector->setPlaceholderText("暂无可用设备");info->addWidget(selector);
+    avdSpecs=label("","muted");avdSpecs->setObjectName("avdSpecs");info->addWidget(avdSpecs);
     connected=label("","muted");info->addWidget(connected);
     auto actions=new QHBoxLayout;launch=button("启动设备","start","primary");stop=button("停止设备","stop","stop");
     screenshot=button("截取画面","screenshot");openShots=button("截图目录","openShots");
     actions->addWidget(launch);actions->addWidget(stop);actions->addWidget(screenshot);actions->addWidget(openShots);actions->addStretch();info->addLayout(actions);
-    v->addWidget(hero);auto card=panel();auto stack=new QVBoxLayout(card);stack->setContentsMargins(21,18,21,18);
+    v->addWidget(hero);
+
+    launchGroup=panel();
+    auto lStack=new QVBoxLayout(launchGroup);lStack->setContentsMargins(21,15,21,15);lStack->setSpacing(10);
+    auto lHead=new QHBoxLayout;lHead->addWidget(label("高级启动配置","sub"),1);
+    hostRam=label("","muted");hostRam->setObjectName("hostRam");lHead->addWidget(hostRam);
+    lStack->addLayout(lHead);
+    auto optRow1=new QHBoxLayout;optRow1->setSpacing(12);
+    optRow1->addWidget(label("图形","muted"));
+    gpuCombo=new QComboBox;gpuCombo->setObjectName("gpuCombo");
+    gpuCombo->addItem("自动 (auto)","auto");
+    gpuCombo->addItem("硬件 GPU (host)","host");
+    gpuCombo->addItem("软件渲染 (swiftshader)","swiftshader_indirect");
+    optRow1->addWidget(gpuCombo,1);
+    optRow1->addWidget(label("内存","muted"));
+    ramCombo=new QComboBox;ramCombo->setObjectName("ramCombo");
+    ramCombo->addItem("跟随 AVD 默认",0);
+    ramCombo->addItem("2048 MB",2048);
+    ramCombo->addItem("3072 MB",3072);
+    ramCombo->addItem("4096 MB",4096);
+    optRow1->addWidget(ramCombo,1);
+    optRow1->addWidget(label("CPU","muted"));
+    cpuCombo=new QComboBox;cpuCombo->setObjectName("cpuCombo");
+    cpuCombo->addItem("跟随 AVD 默认",0);
+    cpuCombo->addItem("2 核",2);
+    cpuCombo->addItem("4 核",4);
+    cpuCombo->addItem("6 核",6);
+    optRow1->addWidget(cpuCombo,1);
+    lStack->addLayout(optRow1);
+    auto optRow2=new QHBoxLayout;optRow2->setSpacing(20);
+    coldBootCheck=new QCheckBox("冷启动（忽略快照）");coldBootCheck->setObjectName("coldBootCheck");
+    noAudioCheck=new QCheckBox("静音启动（禁用音频）");noAudioCheck->setObjectName("noAudioCheck");
+    optRow2->addWidget(coldBootCheck);optRow2->addWidget(noAudioCheck);optRow2->addStretch();
+    lStack->addLayout(optRow2);
+    v->addWidget(launchGroup);
+
+    auto card=panel();auto stack=new QVBoxLayout(card);stack->setContentsMargins(21,16,21,16);
     auto line=new QHBoxLayout;line->addWidget(label("运行状态","sub"),1);
     auto more=button("查看诊断","details");line->addWidget(more);stack->addLayout(line);
     status=label("");status->setObjectName("summary");stack->addWidget(status);
     runtimeInfo=label("未运行  ·  等待启动","muted");runtimeInfo->setObjectName("runtimeInfo");stack->addWidget(runtimeInfo);
     v->addWidget(card);
-    v->addWidget(label("只管理由 Joe 启动的实例。其他模拟器和 USB 设备不会被接管。","muted"));v->addStretch();
+    v->addWidget(label("只管理由 Joe 启动的实例。配置仅保存于当前用户，不修改原始 AVD 配置文件。","muted"));v->addStretch();
+    connect(selector,&QComboBox::currentTextChanged,this,[this]{syncAvdSpecs();});
+    connect(gpuCombo,&QComboBox::currentIndexChanged,this,[this]{applyLaunchOptionsFromUi();});
+    connect(ramCombo,&QComboBox::currentIndexChanged,this,[this]{applyLaunchOptionsFromUi();});
+    connect(cpuCombo,&QComboBox::currentIndexChanged,this,[this]{applyLaunchOptionsFromUi();});
+    connect(coldBootCheck,&QCheckBox::toggled,this,[this]{applyLaunchOptionsFromUi();});
+    connect(noAudioCheck,&QCheckBox::toggled,this,[this]{applyLaunchOptionsFromUi();});
     connect(more,&QPushButton::clicked,this,[this]{selectPage(2);});
     connect(refresh,&QPushButton::clicked,this,[this]{persist=false;manager.inspect();});
     connect(launch,&QPushButton::clicked,this,[this]{manager.start(selector->currentText());});
@@ -232,31 +314,54 @@ QWidget* MainWindow::devicePage(){
 QWidget* MainWindow::appsPage(){
     auto page=new QWidget;
     install=button("安装 APK","install","primary");
-    auto v=pageLayout(page,"应用管理","仅支持单个 APK（可点击按钮或直接拖入窗口）。支持启动与卸载第三方应用，安装默认拒绝覆盖。",install);
+    auto v=pageLayout(page,"应用桌面","展示已安装第三方应用的真实图标与名称（可点击或双击启动，拖入单个 .apk 即可安装，默认拒绝覆盖）。",install);
     appStatus=label("");appStatus->setObjectName("installStatus");v->addWidget(appStatus);
     auto line=new QHBoxLayout;
     count=label("第三方应用","sub");line->addWidget(count);
-    filter=new QLineEdit;filter->setPlaceholderText("按包名筛选");filter->setClearButtonEnabled(true);line->addWidget(filter,1);
+    filter=new QLineEdit;filter->setObjectName("appFilter");filter->setPlaceholderText("按应用名或包名搜索");filter->setClearButtonEnabled(true);line->addWidget(filter,1);
+    viewToggle=button("列表视图","viewToggle");
     launchAppBtn=button("启动应用","launchApp");
+    appDetailBtn=button("详情","appDetail");
     uninstallAppBtn=button("卸载应用","uninstallApp","stop");
-    reload=button("刷新列表","reload");
-    line->addWidget(launchAppBtn);line->addWidget(uninstallAppBtn);line->addWidget(reload);v->addLayout(line);
-    packageList=new QListWidget;packageList->setObjectName("packages");v->addWidget(packageList,1);
-    connect(filter,&QLineEdit::textChanged,this,[this](const QString& t){
-        for(int i=0;i<packageList->count();++i){
-            auto item=packageList->item(i);item->setHidden(!item->text().contains(t,Qt::CaseInsensitive));
-        }
+    reload=button("刷新","reload");
+    line->addWidget(viewToggle);line->addWidget(launchAppBtn);line->addWidget(appDetailBtn);line->addWidget(uninstallAppBtn);line->addWidget(reload);v->addLayout(line);
+    packageList=new QListWidget;packageList->setObjectName("packages");
+    packageList->setContextMenuPolicy(Qt::CustomContextMenu);
+    applyViewMode();
+    v->addWidget(packageList,1);
+    connect(filter,&QLineEdit::textChanged,this,[this]{applyPackageFilter();});
+    connect(viewToggle,&QPushButton::clicked,this,[this]{
+        gridView=!gridView;
+        applyViewMode();
+        rebuildPackageList();
     });
     connect(packageList,&QListWidget::currentItemChanged,this,[this]{updateAppButtons();});
     connect(packageList,&QListWidget::itemSelectionChanged,this,[this]{updateAppButtons();});
     connect(packageList,&QListWidget::itemDoubleClicked,this,[this](QListWidgetItem* item){
-        if(item&&manager.canInstall())manager.launchApp(item->text());
+        if(!item||!manager.canInstall())return;
+        auto pkg=item->data(Qt::UserRole).toString();
+        if(!pkg.isEmpty())manager.launchApp(pkg);
+    });
+    connect(packageList,&QListWidget::customContextMenuRequested,this,[this](const QPoint& pos){
+        auto* item=packageList->itemAt(pos);
+        if(!item||!manager.canInstall())return;
+        packageList->setCurrentItem(item);
+        QMenu menu(this);
+        auto* aLaunch=menu.addAction("启动应用");
+        auto* aDetail=menu.addAction("查看应用详情");
+        menu.addSeparator();
+        auto* aUninst=menu.addAction("卸载应用");
+        auto* chosen=menu.exec(packageList->viewport()->mapToGlobal(pos));
+        if(chosen==aLaunch)manager.launchApp(selectedPackage());
+        else if(chosen==aDetail)showSelectedAppDetails();
+        else if(chosen==aUninst)confirmAndUninstallSelected();
     });
     connect(install,&QPushButton::clicked,this,&MainWindow::chooseApk);
     connect(launchAppBtn,&QPushButton::clicked,this,[this]{
         auto pkg=selectedPackage();
         if(!pkg.isEmpty())manager.launchApp(pkg);
     });
+    connect(appDetailBtn,&QPushButton::clicked,this,&MainWindow::showSelectedAppDetails);
     connect(uninstallAppBtn,&QPushButton::clicked,this,&MainWindow::confirmAndUninstallSelected);
     connect(reload,&QPushButton::clicked,&manager,&Manager::refreshApps);
     return page;
@@ -320,6 +425,113 @@ void MainWindow::log(const QString& line){
     display.replace(QDir::homePath(),"%USERPROFILE%",Qt::CaseInsensitive);
     logs->appendPlainText(QTime::currentTime().toString("HH:mm:ss")+"   "+display.left(600));
 }
+void MainWindow::loadLaunchOptions(){
+    loadingLaunchOpts=true;
+    LaunchOptions opt;
+    opt.gpuMode=prefs.value("launch/gpu","auto").toString();
+    opt.memoryMb=prefs.value("launch/memoryMb",0).toInt();
+    opt.cores=prefs.value("launch/cores",0).toInt();
+    opt.coldBoot=prefs.value("launch/coldBoot",false).toBool();
+    opt.noAudio=prefs.value("launch/noAudio",false).toBool();
+    opt=normalizeLaunchOptions(opt);
+
+    if(int idx=gpuCombo->findData(opt.gpuMode);idx>=0)gpuCombo->setCurrentIndex(idx);
+    if(int idx=ramCombo->findData(opt.memoryMb);idx>=0)ramCombo->setCurrentIndex(idx);
+    if(int idx=cpuCombo->findData(opt.cores);idx>=0)cpuCombo->setCurrentIndex(idx);
+    coldBootCheck->setChecked(opt.coldBoot);
+    noAudioCheck->setChecked(opt.noAudio);
+    loadingLaunchOpts=false;
+    manager.setLaunchOptions(opt);
+}
+void MainWindow::applyLaunchOptionsFromUi(){
+    if(loadingLaunchOpts||manager.running()||manager.working())return;
+    LaunchOptions opt;
+    opt.gpuMode=gpuCombo->currentData().toString();
+    opt.memoryMb=ramCombo->currentData().toInt();
+    opt.cores=cpuCombo->currentData().toInt();
+    opt.coldBoot=coldBootCheck->isChecked();
+    opt.noAudio=noAudioCheck->isChecked();
+    opt=normalizeLaunchOptions(opt);
+    prefs.setValue("launch/gpu",opt.gpuMode);
+    prefs.setValue("launch/memoryMb",opt.memoryMb);
+    prefs.setValue("launch/cores",opt.cores);
+    prefs.setValue("launch/coldBoot",opt.coldBoot);
+    prefs.setValue("launch/noAudio",opt.noAudio);
+    prefs.sync();
+    manager.setLaunchOptions(opt);
+}
+void MainWindow::syncAvdSpecs(){
+    if(!avdSpecs)return;
+    auto name=selector?selector->currentText():QString{};
+    if(name.isEmpty()){
+        avdSpecs->setText("尚未选择虚拟设备");
+    }else{
+        avdSpecs->setText(manager.avdProfile(name).summaryText());
+    }
+}
+void MainWindow::applyViewMode(){
+    if(!packageList)return;
+    if(gridView){
+        packageList->setViewMode(QListView::IconMode);
+        packageList->setResizeMode(QListView::Adjust);
+        packageList->setMovement(QListView::Static);
+        packageList->setFlow(QListView::LeftToRight);
+        packageList->setWrapping(true);
+        packageList->setWordWrap(true);
+        packageList->setIconSize({54,54});
+        packageList->setGridSize({124,112});
+        packageList->setSpacing(10);
+        if(viewToggle)viewToggle->setText("列表视图");
+    }else{
+        packageList->setViewMode(QListView::ListMode);
+        packageList->setResizeMode(QListView::Adjust);
+        packageList->setMovement(QListView::Static);
+        packageList->setWrapping(false);
+        packageList->setWordWrap(false);
+        packageList->setIconSize({32,32});
+        packageList->setGridSize({});
+        packageList->setSpacing(2);
+        if(viewToggle)viewToggle->setText("图标网格");
+    }
+}
+void MainWindow::rebuildPackageList(){
+    if(!packageList)return;
+    auto prevPkg=selectedPackage();
+    packageList->clear();
+    for(const auto& entry:manager.appEntries){
+        auto title=gridView?entry.displayName()
+                           :QStringLiteral("%1   (%2)").arg(entry.displayName(),entry.packageName);
+        auto* item=new QListWidgetItem(makeRoundedAppIcon(entry),title,packageList);
+        item->setData(Qt::UserRole,entry.packageName);
+        item->setData(Qt::UserRole+1,entry.displayName());
+        item->setData(Qt::UserRole+2,entry.versionName);
+        item->setData(Qt::UserRole+3,entry.versionCode);
+        item->setData(Qt::UserRole+4,entry.apkPath);
+        item->setData(Qt::UserRole+5,!entry.iconPath.isEmpty());
+        if(gridView)item->setTextAlignment(Qt::AlignHCenter|Qt::AlignTop);
+        QString ver=entry.versionName.isEmpty()?QStringLiteral("未知")
+                    :QStringLiteral("%1 (%2)").arg(entry.versionName).arg(entry.versionCode);
+        item->setToolTip(QStringLiteral("应用名称：%1\n包名：%2\n版本：%3")
+                             .arg(entry.displayName(),entry.packageName,ver));
+        if(!prevPkg.isEmpty()&&entry.packageName==prevPkg){
+            packageList->setCurrentItem(item);
+            item->setSelected(true);
+        }
+    }
+    applyPackageFilter();
+    updateAppButtons();
+}
+void MainWindow::applyPackageFilter(){
+    if(!packageList||!filter)return;
+    auto needle=filter->text().trimmed();
+    for(int i=0;i<packageList->count();++i){
+        auto* item=packageList->item(i);
+        auto pkg=item->data(Qt::UserRole).toString();
+        auto name=item->data(Qt::UserRole+1).toString();
+        bool match=needle.isEmpty()||name.contains(needle,Qt::CaseInsensitive)||pkg.contains(needle,Qt::CaseInsensitive);
+        item->setHidden(!match);
+    }
+}
 void MainWindow::syncUi(){
     const auto& s=manager.session();
     auto state=phaseName(s.phase);
@@ -333,8 +545,20 @@ void MainWindow::syncUi(){
         selector->clear();selector->addItems(manager.avds);
         if(selector->count())selector->setCurrentIndex(std::max(0,selector->findText(old)));
     }
+    syncAvdSpecs();
+    auto hm=hostMemory();
+    if(hm.valid&&hostRam){
+        double availGb=static_cast<double>(hm.availableMB)/1024.0;
+        double totalGb=static_cast<double>(hm.totalMB)/1024.0;
+        hostRam->setText(QStringLiteral("宿主机可用内存 %1 / %2 GB%3")
+                             .arg(availGb,0,'f',1)
+                             .arg(totalGb,0,'f',1)
+                             .arg(availGb<3.5?QStringLiteral("（余量偏低）"):QString{}));
+        hostRam->setStyleSheet(availGb<3.5?"color:#9D5019;font-weight:600;":"");
+    }
     bool ready=manager.canInstall();
     selector->setEnabled(!manager.running()&&!manager.working()&&selector->count()>0);
+    if(launchGroup)launchGroup->setEnabled(!manager.running()&&!manager.working());
     launch->setEnabled(manager.canLaunch());
     stop->setEnabled(manager.canStop());
     screenshot->setEnabled(ready);
@@ -350,17 +574,19 @@ void MainWindow::syncUi(){
         : QStringLiteral("未运行   ·   等待启动"));
     connected->setText(manager.running()?QString::fromStdString(s.serial)+"   /   "+(s.bound?"身份已确认":"等待核验"):"单实例    /    独立窗口");
     appStatus->setText(s.phase==Phase::Installing?"安装进行中…":
-        (!manager.lastInstall.isEmpty()?manager.lastInstall:(ready?"已连接 "+QString::fromStdString(s.serial):"设备就绪后可安装 APK、启动或卸载应用。")));
-    if(shown!=manager.apps){
-        auto prev=packageList->currentItem()?packageList->currentItem()->text():QString{};
-        shown=manager.apps;packageList->clear();packageList->addItems(shown);filter->clear();
-        if(!prev.isEmpty()){
-            auto matches=packageList->findItems(prev,Qt::MatchExactly);
-            if(!matches.isEmpty())packageList->setCurrentItem(matches.first());
-        }
+        (!manager.lastInstall.isEmpty()?manager.lastInstall:(ready?"已连接 "+QString::fromStdString(s.serial):"设备就绪后可浏览应用桌面、安装 APK、启动或卸载应用。")));
+    QStringList sigs;
+    sigs.reserve(manager.appEntries.size());
+    for(const auto& e:manager.appEntries){
+        sigs<<QStringLiteral("%1|%2|%3|%4").arg(e.packageName,e.label,e.versionName,e.iconPath);
     }
-    updateAppButtons();
-    count->setText(QStringLiteral("第三方应用  ·  %1").arg(manager.apps.size()));
+    if(shownSignatures!=sigs){
+        shownSignatures=std::move(sigs);
+        rebuildPackageList();
+    }else{
+        updateAppButtons();
+    }
+    count->setText(QStringLiteral("第三方应用  ·  %1").arg(manager.appEntries.size()));
     logButton->setEnabled(!manager.engineLog.isEmpty());
     auto val=[](const QString& text){return text.isEmpty()?QStringLiteral("未检测"):text;};
     checks->setText("Engine     "+val(manager.engineVersion)+"\nADB         "+val(manager.adbVersion)+
@@ -371,14 +597,35 @@ void MainWindow::syncUi(){
 QString MainWindow::selectedPackage() const {
     if(!packageList)return {};
     auto selected=packageList->selectedItems();
-    if(!selected.isEmpty())return selected.first()->text();
-    if(auto* item=packageList->currentItem())return item->text();
-    return {};
+    QListWidgetItem* item=!selected.isEmpty()?selected.first():packageList->currentItem();
+    if(!item||item->isHidden())return {};
+    return item->data(Qt::UserRole).toString();
 }
 void MainWindow::updateAppButtons(){
     bool hasSelection=manager.canInstall()&&!selectedPackage().isEmpty();
     if(launchAppBtn)launchAppBtn->setEnabled(hasSelection);
+    if(appDetailBtn)appDetailBtn->setEnabled(hasSelection);
     if(uninstallAppBtn)uninstallAppBtn->setEnabled(hasSelection);
+}
+void MainWindow::showSelectedAppDetails(){
+    auto pkg=selectedPackage();
+    if(pkg.isEmpty()||!packageList)return;
+    auto selected=packageList->selectedItems();
+    QListWidgetItem* item=!selected.isEmpty()?selected.first():packageList->currentItem();
+    if(!item)return;
+    auto name=item->data(Qt::UserRole+1).toString();
+    auto verName=item->data(Qt::UserRole+2).toString();
+    auto verCode=item->data(Qt::UserRole+3).toLongLong();
+    auto apkPath=item->data(Qt::UserRole+4).toString();
+    bool hasRealIcon=item->data(Qt::UserRole+5).toBool();
+    QMessageBox box(QMessageBox::Information,"应用详情",{},QMessageBox::Ok,this);
+    box.setTextFormat(Qt::PlainText);
+    box.setText(QStringLiteral("应用名称   %1\n包名   %2\n版本   %3 (%4)\n图标来源   %5\n设备路径   %6")
+                    .arg(name,pkg,verName.isEmpty()?QStringLiteral("未知"):verName)
+                    .arg(verCode)
+                    .arg(hasRealIcon?QStringLiteral("已提取真实应用图标（本地缓存）"):QStringLiteral("默认占位图标（包内无图标资源）"),
+                         apkPath.isEmpty()?QStringLiteral("未知"):apkPath));
+    box.exec();
 }
 void MainWindow::chooseApk(){
     if(!manager.canInstall())return;

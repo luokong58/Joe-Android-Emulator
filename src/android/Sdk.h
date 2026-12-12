@@ -1,8 +1,11 @@
 #pragma once
+#include <QMap>
 #include <QProcessEnvironment>
 #include <QObject>
 #include <QStringList>
+#include <QVector>
 #include <functional>
+#include <string>
 #include <vector>
 
 namespace joe {
@@ -14,6 +17,50 @@ struct Sdk {
     QProcessEnvironment environment() const;
     std::vector<wchar_t> winEnvironment() const;
     static QString detect();
+};
+struct AvdProfile {
+    bool valid = false;
+    QString name;
+    QString target;       // e.g. "android-35"
+    QString abi;          // e.g. "x86_64"
+    int width = 0;
+    int height = 0;
+    int density = 0;
+    QString ramSize;      // e.g. "2G"
+    int cpuCores = 0;
+    QString gpuMode;      // e.g. "auto"
+    bool playStore = false;
+    QString summaryText() const;
+};
+struct LaunchOptions {
+    QString gpuMode = QStringLiteral("auto");  // "auto", "host", "swiftshader_indirect"
+    int memoryMb = 0;    // 0 = AVD default, else [1024, 8192]
+    int cores = 0;       // 0 = AVD default, else [1, 8]
+    bool coldBoot = false;
+    bool noAudio = false;
+};
+struct AppEntry {
+    QString packageName;
+    QString label;
+    QString versionName;
+    qint64 versionCode = 0;
+    QString apkPath;
+    QString iconPath;
+    QString displayName() const { return label.isEmpty() ? packageName : label; }
+};
+struct AppMetaRecord {
+    QString packageName;
+    QString label;
+    QString versionName;
+    qint64 versionCode = 0;
+    QByteArray iconPng;
+};
+struct AaptBadgingInfo {
+    QString packageName;
+    QString label;
+    QString versionName;
+    qint64 versionCode = 0;
+    QString iconEntryPath;
 };
 struct Result {
     int code=-1;
@@ -40,6 +87,15 @@ public:
 };
 QStringList parseAvds(const QString& text);
 QStringList packages(const QString& text);
+QMap<QString, QString> parsePackagesWithPaths(const QString& text);
+QMap<QString, AppMetaRecord> parseAppMetaOutput(const QString& text);
+AvdProfile readAvdProfile(const Sdk& sdk, const QString& avdName);
+AvdProfile parseAvdConfigText(const QString& avdName, const QString& configText);
+LaunchOptions normalizeLaunchOptions(const LaunchOptions& opt);
+std::vector<std::wstring> buildLaunchArguments(const std::wstring& avdName, int port,
+                                               const LaunchOptions& opt);
+QString findAapt2(const QString& sdkRoot);
+AaptBadgingInfo parseAapt2Badging(const QString& text);
 QString cleanPath(const QString& text);
 bool isValidPackageName(const QString& pkg);
 QStringList installArguments(const QString& serial,const QString& apk);

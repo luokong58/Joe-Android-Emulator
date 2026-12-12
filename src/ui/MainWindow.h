@@ -1,5 +1,6 @@
 #pragma once
 #include "application/Manager.h"
+#include <QCheckBox>
 #include <QMainWindow>
 #include <QSettings>
 #include <QPushButton>
@@ -26,23 +27,33 @@ private:
     QSettings prefs;
     QStackedWidget* pages=nullptr;
     QList<QPushButton*> nav;
-    QLabel *badge{},*status{},*runtimeInfo{},*connected{},*appStatus{},*checks{},*configInfo{},*count{},*sideStatus{};
+    QLabel *badge{},*status{},*runtimeInfo{},*connected{},*avdSpecs{},*hostRam{};
+    QLabel *appStatus{},*checks{},*configInfo{},*count{},*sideStatus{};
     QPlainTextEdit* logs{};
-    QComboBox* selector{};
-    QPushButton *launch{},*stop{},*screenshot{},*openShots{},*refresh{},*install{},*launchAppBtn{},*uninstallAppBtn{},*reload{},*save{},*logButton{};
+    QComboBox *selector{},*gpuCombo{},*ramCombo{},*cpuCombo{};
+    QCheckBox *coldBootCheck{},*noAudioCheck{};
+    QPushButton *launch{},*stop{},*screenshot{},*openShots{},*refresh{};
+    QPushButton *install{},*viewToggle{},*launchAppBtn{},*appDetailBtn{},*uninstallAppBtn{},*reload{},*save{},*logButton{};
     QLineEdit *path{},*avdDir{},*filter{};
     QListWidget* packageList{};
-    QWidget* editGroup{};
-    bool exitRequested=false,persist=false;
-    QStringList shown;
+    QWidget *editGroup{},*launchGroup{};
+    bool exitRequested=false,persist=false,gridView=true,loadingLaunchOpts=false;
+    QStringList shownSignatures;
     QWidget* devicePage();
     QWidget* appsPage();
     QWidget* diagnosticsPage();
     QWidget* settingsPage();
     void selectPage(int);
     void syncUi();
+    void syncAvdSpecs();
+    void loadLaunchOptions();
+    void applyLaunchOptionsFromUi();
+    void rebuildPackageList();
+    void applyPackageFilter();
+    void applyViewMode();
     QString selectedPackage() const;
     void updateAppButtons();
+    void showSelectedAppDetails();
     void chooseApk();
     void confirmAndInstallApk(const QString& file);
     void confirmAndUninstallSelected();

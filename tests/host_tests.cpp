@@ -8,6 +8,8 @@ int wmain(int argc,wchar_t** argv) {
     if(argc>1){Sleep(750);return 0;}
     CHECK(quoteArg(L"a b\\")==L"\"a b\\\\\"");
     CHECK(quoteArg(L"a\"b")==L"\"a\\\"b\"");
+    auto hm=hostMemory();
+    CHECK(hm.valid && hm.totalMB>=1024 && hm.availableMB>0 && hm.availableMB<=hm.totalMB);
     Listeners li;
     CHECK(!li.safeServer(L"missing"));
     li.valid=true;CHECK(li.safeServer(L"missing"));

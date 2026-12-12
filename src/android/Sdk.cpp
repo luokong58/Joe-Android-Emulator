@@ -1,6 +1,7 @@
 #include "Sdk.h"
 #include <QCoreApplication>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QProcess>
 #include <QRegularExpression>
@@ -194,6 +195,197 @@ QStringList packages(const QString& text) {
     result.removeDuplicates();
     result.sort(Qt::CaseInsensitive);
     return result;
+}
+QMap<QString, QString> parsePackagesWithPaths(const QString& text) {
+    QMap<QString, QString> result;
+    for(auto line:text.split('\n')){
+        line=line.trimmed();
+        if(!line.startsWith(QStringLiteral("package:")))continue;
+        auto body=line.mid(8);
+        auto eq=body.lastIndexOf(QLatin1Char('='));
+        if(eq<=0)continue;
+        auto path=body.left(eq).trimmed();
+        auto pkg=body.mid(eq+1).trimmed();
+        if(isValidPackageName(pkg)&&path.startsWith(QLatin1Char('/'))){
+            result.insert(pkg,path);
+        }
+    }
+    return result;
+}
+QMap<QString, AppMetaRecord> parseAppMetaOutput(const QString& text) {
+    QMap<QString, AppMetaRecord> result;
+    for(auto line:text.split('\n')){
+        while(line.endsWith(QLatin1Char('\r')))line.chop(1);
+        if(!line.startsWith(QStringLiteral("META\t")))continue;
+        auto cols=line.split(QLatin1Char('\t'));
+        if(cols.size()<5)continue;
+        const QString pkg=cols[1].trimmed();
+        if(!isValidPackageName(pkg))continue;
+        AppMetaRecord rec;
+        rec.packageName=pkg;
+        rec.versionCode=cols[2].toLongLong();
+        rec.versionName=QString::fromUtf8(QByteArray::fromBase64(cols[3].toLatin1())).trimmed();
+        rec.label=QString::fromUtf8(QByteArray::fromBase64(cols[4].toLatin1())).trimmed();
+        if(cols.size()>=6){
+            auto png=QByteArray::fromBase64(cols[5].toLatin1());
+            if(isPngImage(png))rec.iconPng=std::move(png);
+        }
+        result.insert(pkg,std::move(rec));
+    }
+    return result;
+}
+QString AvdProfile::summaryText() const {
+    if(!valid)return QStringLiteral("未读取到 AVD 硬件配置");
+    QStringList parts;
+    parts<<(playStore?QStringLiteral("[Google Play]"):QStringLiteral("[AOSP]"));
+    if(!target.isEmpty()){
+        auto api=target;
+        if(api.startsWith(QStringLiteral("android-")))api=QStringLiteral("API ")+api.mid(8);
+        parts<<api;
+    }
+    if(!abi.isEmpty())parts<<abi;
+    if(width>0&&height>0){
+        auto screen=QStringLiteral("%1×%2").arg(width).arg(height);
+        if(density>0)screen+=QStringLiteral(" @ %1dpi").arg(density);
+        parts<<screen;
+    }
+    if(!ramSize.isEmpty())parts<<QStringLiteral("默认 %1").arg(ramSize);
+    if(cpuCores>0)parts<<QStringLiteral("%1 核").arg(cpuCores);
+    return parts.join(QStringLiteral("  ·  "));
+}
+AvdProfile parseAvdConfigText(const QString& avdName, const QString& configText) {
+    AvdProfile p;
+    p.name=avdName;
+    QMap<QString,QString> kv;
+    for(auto line:configText.split('\n')){
+        line=line.trimmed();
+        if(line.isEmpty()||line.startsWith('#'))continue;
+        auto eq=line.indexOf(QLatin1Char('='));
+        if(eq<=0)continue;
+        kv.insert(line.left(eq).trimmed(),line.mid(eq+1).trimmed());
+    }
+    if(kv.isEmpty())return p;
+    p.valid=true;
+    p.target=kv.value(QStringLiteral("target"));
+    p.abi=kv.value(QStringLiteral("abi.type"),kv.value(QStringLiteral("hw.cpu.arch")));
+    p.width=kv.value(QStringLiteral("hw.lcd.width")).toInt();
+    p.height=kv.value(QStringLiteral("hw.lcd.height")).toInt();
+    p.density=kv.value(QStringLiteral("hw.lcd.density")).toInt();
+    p.ramSize=kv.value(QStringLiteral("hw.ramSize"));
+    p.cpuCores=kv.value(QStringLiteral("hw.cpu.ncore")).toInt();
+    p.gpuMode=kv.value(QStringLiteral("hw.gpu.mode"),QStringLiteral("auto"));
+    auto ps=kv.value(QStringLiteral("PlayStore.enabled")).toLower();
+    auto tag=kv.value(QStringLiteral("tag.id")).toLower();
+    p.playStore=(ps==QStringLiteral("yes")||ps==QStringLiteral("true")||tag.contains(QStringLiteral("playstore")));
+    return p;
+}
+AvdProfile readAvdProfile(const Sdk& sdk, const QString& avdName) {
+    AvdProfile empty;
+    empty.name=avdName;
+    if(avdName.isEmpty()||avdName.contains('/')||avdName.contains('\\')||avdName.contains(QStringLiteral("..")))
+        return empty;
+    QString baseDir=sdk.avdHome;
+    if(baseDir.isEmpty())baseDir=cleanPath(qEnvironmentVariable("ANDROID_AVD_HOME"));
+    if(baseDir.isEmpty())baseDir=cleanPath(QDir::homePath()+QStringLiteral("/.android/avd"));
+    if(baseDir.isEmpty())return empty;
+
+    QString avdFolder=baseDir+QStringLiteral("/")+avdName+QStringLiteral(".avd");
+    QFile iniFile(baseDir+QStringLiteral("/")+avdName+QStringLiteral(".ini"));
+    if(iniFile.open(QIODevice::ReadOnly|QIODevice::Text)){
+        const auto iniText=QString::fromUtf8(iniFile.readAll());
+        for(auto line:iniText.split('\n')){
+            line=line.trimmed();
+            if(line.startsWith(QStringLiteral("path="))){
+                auto p=cleanPath(line.mid(5));
+                if(!p.isEmpty()&&QFileInfo(p).isDir()){avdFolder=p;break;}
+            }
+        }
+    }
+    QFile cfgFile(avdFolder+QStringLiteral("/config.ini"));
+    if(!cfgFile.open(QIODevice::ReadOnly|QIODevice::Text))return empty;
+    return parseAvdConfigText(avdName,QString::fromUtf8(cfgFile.readAll()));
+}
+LaunchOptions normalizeLaunchOptions(const LaunchOptions& opt) {
+    LaunchOptions out;
+    if(opt.gpuMode==QStringLiteral("host")||opt.gpuMode==QStringLiteral("swiftshader_indirect")||
+       opt.gpuMode==QStringLiteral("auto")){
+        out.gpuMode=opt.gpuMode;
+    }else{
+        out.gpuMode=QStringLiteral("auto");
+    }
+    out.memoryMb=(opt.memoryMb>=1024&&opt.memoryMb<=8192)?opt.memoryMb:0;
+    out.cores=(opt.cores>=1&&opt.cores<=8)?opt.cores:0;
+    out.coldBoot=opt.coldBoot;
+    out.noAudio=opt.noAudio;
+    return out;
+}
+std::vector<std::wstring> buildLaunchArguments(const std::wstring& avdName, int port,
+                                               const LaunchOptions& rawOpt) {
+    auto opt=normalizeLaunchOptions(rawOpt);
+    std::vector<std::wstring> args{
+        L"-avd",avdName,
+        L"-port",std::to_wstring(port),
+        L"-accel",L"on",
+        L"-gpu",opt.gpuMode.toStdWString()
+    };
+    if(opt.memoryMb>0){
+        args.push_back(L"-memory");
+        args.push_back(std::to_wstring(opt.memoryMb));
+    }
+    if(opt.cores>0){
+        args.push_back(L"-cores");
+        args.push_back(std::to_wstring(opt.cores));
+    }
+    if(opt.coldBoot)args.push_back(L"-no-snapshot-load");
+    if(opt.noAudio)args.push_back(L"-no-audio");
+    return args;
+}
+QString findAapt2(const QString& sdkRoot) {
+    if(sdkRoot.isEmpty())return {};
+    QDir btDir(sdkRoot+QStringLiteral("/build-tools"));
+    if(!btDir.exists())return {};
+    auto entries=btDir.entryList(QDir::Dirs|QDir::NoDotAndDotDot,QDir::Name|QDir::Reversed);
+    for(const auto& ver:entries){
+        auto candidate=btDir.filePath(ver+QStringLiteral("/aapt2.exe"));
+        if(QFileInfo(candidate).isFile())return cleanPath(candidate);
+    }
+    return {};
+}
+AaptBadgingInfo parseAapt2Badging(const QString& text) {
+    AaptBadgingInfo info;
+    static const QRegularExpression pkgRe(QStringLiteral("package:\\s+name='([^']+)'\\s+versionCode='(\\d*)'\\s+versionName='([^']*)'"));
+    static const QRegularExpression zhLabelRe(QStringLiteral("^application-label-zh[-_]CN:'([^']*)'$"));
+    static const QRegularExpression zhAnyLabelRe(QStringLiteral("^application-label-zh[^:]*:'([^']*)'$"));
+    static const QRegularExpression defLabelRe(QStringLiteral("^application-label:'([^']*)'$"));
+    static const QRegularExpression appLineLabelRe(QStringLiteral("^application:\\s+label='([^']*)'"));
+    static const QRegularExpression iconRe(QStringLiteral("^application-icon-(\\d+):'([^']+)'$"));
+    QString zhLabel, zhAnyLabel, defLabel, appLineLabel;
+    int bestDensity=-1;
+    for(auto line:text.split('\n')){
+        line=line.trimmed();
+        if(info.packageName.isEmpty()){
+            auto m=pkgRe.match(line);
+            if(m.hasMatch()){
+                info.packageName=m.captured(1);
+                info.versionCode=m.captured(2).toLongLong();
+                info.versionName=m.captured(3);
+            }
+        }
+        if(auto m=zhLabelRe.match(line);m.hasMatch())zhLabel=m.captured(1);
+        else if(auto m2=zhAnyLabelRe.match(line);m2.hasMatch()&&zhAnyLabel.isEmpty())zhAnyLabel=m2.captured(1);
+        else if(auto m3=defLabelRe.match(line);m3.hasMatch())defLabel=m3.captured(1);
+        else if(auto m3b=appLineLabelRe.match(line);m3b.hasMatch()&&appLineLabel.isEmpty())appLineLabel=m3b.captured(1);
+        else if(auto m4=iconRe.match(line);m4.hasMatch()){
+            int d=m4.captured(1).toInt();
+            auto p=m4.captured(2);
+            if(p.endsWith(QStringLiteral(".png"),Qt::CaseInsensitive)&&d>bestDensity){
+                bestDensity=d;
+                info.iconEntryPath=p;
+            }
+        }
+    }
+    info.label=!zhLabel.isEmpty()?zhLabel:(!zhAnyLabel.isEmpty()?zhAnyLabel:(!defLabel.isEmpty()?defLabel:appLineLabel));
+    return info;
 }
 bool isValidPackageName(const QString& pkg){
     static const QRegularExpression valid(QStringLiteral("^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+$"));

@@ -18,6 +18,12 @@ struct JobStats {
     std::uint64_t memoryBytes = 0;
     std::uint32_t processCount = 0;
 };
+struct HostMemoryInfo {
+    bool valid = false;
+    std::uint64_t totalMB = 0;
+    std::uint64_t availableMB = 0;
+};
+HostMemoryInfo hostMemory();
 class EngineJob final {
 public:
     EngineJob()=default;
