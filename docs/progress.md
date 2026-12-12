@@ -1,0 +1,45 @@
+# Joe Android Emulator V1.0 开发进度
+
+目标平台为 Windows 11 x64。以 V0.1-review.md 为基线，保留一个受管实例、Android 独立窗口、管理已有 AVD、单 APK 首装四项决策。
+
+## 2026-12-12 · M1
+
+已复核工具链。Visual Studio 2026 与 CMake 可用。初次并行 MSBuild 在沙箱内卡住，改用独立 out/win64 目录和单节点构建。Release 构建通过，CTest 通过 1/1。覆盖 ADB 输出解析、端口选择、身份绑定、失联和安装回执。仍需进行 GUI 与真实 AVD 测试。
+
+用户已确认项目内准备 Qt 和 Android 测试依赖并接受所选正式版 SDK 的许可。测试环境与用户运行时分离，不改系统 PATH、VBS 或虚拟化选项。
+
+## 2026-12-12 · M2
+
+Windows Job Object 与 TCP 监听进程检查已实现。补齐 IPv6 声明后 Release 构建通过，CTest 通过 2/2。程序启动测试子进程并核对进程组归属，端口表使用人工测试数据。当前未用实际引擎验证端口。Qt 6.12.1 Base 和 Platform-Tools 37.0.3 的文件摘要已与官方发布值比对。
+
+## 2026-12-12 · M3
+
+Qt 6.12.1 适配器在 Release 构建通过，CTest 通过 3/3。测试覆盖 QProcess 参数分离、超时、错误处理和解析。AOSP 的 PackageManagerShellCommand 默认允许替换，采用大写 -R 显式禁止替换，需在测试 AVD 上复核重复安装会被拒绝。
+
+## 2026-12-12 · M4
+
+完成设备控制器，Release 构建和 4/4 测试通过。Emulator 37.3.10.0 与 emulator-check.exe 均报告 WHPX 10.0.26300 可用。后者避免了前者处理带空格路径时的额外警告。未变更 Windows 设置。
+
+## 2026-12-12 · M5
+
+Qt Widgets 主窗口与四个页面已接入。Windows 原生窗口中文显示正常，离屏插件未加载系统字体。Release 构建与 CTest 5/5 通过。API 35 AOSP x86_64 镜像经 SHA-1 校验。SDK 命令行工具 24.0 的 sdkmanager 尝试引入 Android CLI 失败，现有 avdmanager 可直接调用。
+
+## 2026-12-12 · 第一轮真实测试
+
+直接解压的引擎缺少本地包注册信息，按下载索引、实际版本和本地 SDK 元数据格式新建 emulator/package.xml 后，avdmanager 创建了 Joe_API_35。打包候选程序读取配置、枚举并启动 Android 15，日志显示 WHPX 已工作、RTX 4070 参与渲染、首次开机耗时 28.805 秒。ADB 实测 sys.boot_completed 为 1，包管理器已响应。Windows 的 emu avd name 在名称与 OK 之间返回了额外空行，初版身份检查拒绝放行，本轮没有安装 APK。手动关闭独立窗口后确认退出。补入空行及歧义输出的回归测试。
+
+## 2026-12-12 · M6
+
+修复版 Release 与 5/5 测试通过。第二轮真实 GUI 验收启动了 Joe_API_35，在 emulator-5554 上安装 dev.joe.emulator.check，将列表从 0 更新到 1。相同 APK 重复安装被拒绝。第一次安装时间及最后更新时间均为 21:14:49，重试后没有改变。点击停止后 ADB 清单为空，5554、5555 释放，服务 PID 17148 保持不变，VBS 为 2。下一步验证正式包及重复启停。
+
+## 2026-12-12 · M7 · V1.0 正式包验收通过
+
+- 单元测试复核：CTest 5/5 全量通过（`session.safety`、`windows.ownership`、`gui.no_sdk`、`application.guard`、`android.adapters`，耗时 1.36s）。
+- 正式包产物核查：`outputs\Joe-Android-Emulator-1.0.0-win-x64\JoeAndroidEmulator.exe` 与 Release 编译产物 SHA-256 一致（`AB5995335138B68BFBE8490B328CDF4967B4111EDB7C43B8CED5E9BBF3C60A37`）；ZIP 包（`SHA-256: 895D7E8692E080415613A293791082EBFCA441FC65C9CFC0B1F2509A35CFD9EA`）仅含 17 个桌面运行文件，零 Android 引擎/镜像/密钥/APK 夹带。
+- 单实例与含空格路径验证：从 ZIP 解压副本启动时触发单实例互斥提示并安全退出（退出码 0）；含空格路径（`Joe Android Emulator\.deps\sdk`）脱离 Android Studio 运行正常。
+- 正式包连续 3 轮真机启停（`Joe_API_35`，Android 15 API 35 x86_64，WHPX 10.0.26300）：
+  - 第 1 轮：就绪 5.53s（峰值 QEMU 1224.2 MB / Joe 68.1 MB），停机 23.35s；无残留进程，5554/5555 监听释放，ADB 服务 PID 17148 不变。
+  - 第 2 轮：就绪 5.55s（峰值 QEMU 1173.3 MB / Joe 68.1 MB）；经 GUI 安装新签名包 `dev.joe.emulator.releasecheck` 成功（列表 3 → 4，`firstInstallTime`/`lastUpdateTime` 为 `2026-12-12 22:35:40`）；同包重复安装被拒绝（`安装未完成 · 设备已安装该应用，已拒绝覆盖。`）且时间戳不变；损坏包 `corrupt-test.apk` 明确报错（`无法解析 APK，请检查文件和签名。`）；停机 22.28s，无残留，ADB PID 17148 不变。
+  - 第 3 轮：就绪 5.11s（峰值 QEMU 1253.7 MB / Joe 71.3 MB），停机 21.34s；`adb devices -l` 为空，无残留进程，5554/5555 释放，ADB PID 17148 不变。
+- 系统环境：VBS 维持为 2，未改动 Windows 系统功能、BIOS 或全局环境变量。
+- 仍保留“未验证”项：Windows 10 x64 尚未实测；对外公开分发许可尚未完成正式法务评审。

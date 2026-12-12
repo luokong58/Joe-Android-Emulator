@@ -1,0 +1,12 @@
+.deps/
+out/
+build*/
+.vs/
+.cache/
+CMakeUserPresets.json
+*.user
+*.apk
+*.avd/
+*.log
+work/
+outputs/
