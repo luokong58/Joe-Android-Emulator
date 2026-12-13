@@ -143,6 +143,7 @@ void Manager::configure(Sdk config){
                     avds=parseAvds(list.out);
                     profiles.clear();
                     for(const auto& name:avds)profiles.insert(name,readAvdProfile(paths,name));
+                    systemImages=listInstalledSystemImages(paths.root);
                     current.phase=Phase::Idle;
                     emit settingsValid();
                     if(avds.empty())finish("未找到 AVD。请选择包含设备 .ini 文件的目录，或先在外部创建设备。",true);
@@ -335,6 +336,18 @@ void Manager::inspect(){
     if(busy)return;
     if(active)monitor();
     else configure(paths);
+}
+QString Manager::createAvd(const CreateAvdSpec& spec){
+    if(active||busy)return QStringLiteral("请先停止当前设备或等待当前任务完成。");
+    auto err=createManagedAvd(paths,spec);
+    if(!err.isEmpty()){
+        emit journal(QStringLiteral("新建虚拟设备失败：%1").arg(err));
+        return err;
+    }
+    emit journal(QStringLiteral("已新建虚拟设备 %1（%2 · %3 MB · %4 核）")
+                     .arg(spec.name,spec.image.displayName()).arg(spec.ramMb).arg(spec.cores));
+    configure(paths);
+    return {};
 }
 void Manager::checkBoot(){
     target({"shell","getprop","sys.boot_completed"},[this](Result r){

@@ -232,7 +232,7 @@ MainWindow::MainWindow(const QString& sdk,const QString& avdHome):
         connect(navBtn,&QPushButton::clicked,this,[this,pageIdx]{selectPage(pageIdx);});
     }
     left->addStretch();sideStatus=label("","sideStatus");left->addWidget(sideStatus);
-    left->addWidget(label("  v1.5.0    /    Windows x64","caption"));
+    left->addWidget(label("  v1.6.0    /    Windows x64","caption"));
     pages=new QStackedWidget;row->addWidget(pages,1);
     pages->addWidget(devicePage());       // 0
     pages->addWidget(appsPage());         // 1
@@ -296,8 +296,14 @@ QWidget* MainWindow::devicePage(){
     badge=label("","badge");header->addWidget(badge);info->addLayout(header);
     selector=new QComboBox;selector->setObjectName("avds");selector->setMinimumWidth(190);
     selector->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-    selector->setPlaceholderText("暂无可用设备");info->addWidget(selector);
+    selector->setPlaceholderText("暂无可用设备");
+    createAvdBtn=button("新建设备…","createAvd");
+    auto selRow=new QHBoxLayout;selRow->setSpacing(10);selRow->addWidget(selector,1);selRow->addWidget(createAvdBtn);
+    info->addLayout(selRow);
     avdSpecs=label("","muted");avdSpecs->setObjectName("avdSpecs");info->addWidget(avdSpecs);
+    playNotice=label("Google Play 官方非 Root 镜像 · 内置 GMS 与 Play 商店（国内登录请于“网络仿真”页配置代理；模拟器不含硬件 Play Integrity 认证）。","muted");
+    playNotice->setObjectName("playNotice");playNotice->setStyleSheet("color:#076854;font-size:12px;");playNotice->setVisible(false);
+    info->addWidget(playNotice);
     connected=label("","muted");info->addWidget(connected);
     auto actions=new QHBoxLayout;launch=button("启动设备","start","primary");stop=button("停止设备","stop","stop");
     screenshot=button("截取画面","screenshot");quickRecordBtn=button("开始录屏","quickRecord");openShots=button("截图目录","openShots");
@@ -346,6 +352,7 @@ QWidget* MainWindow::devicePage(){
     v->addWidget(card);
     v->addWidget(label("只管理由 Joe 启动的实例。配置仅保存于当前用户，不修改原始 AVD 配置文件。","muted"));v->addStretch();
     connect(selector,&QComboBox::currentTextChanged,this,[this]{syncAvdSpecs();});
+    connect(createAvdBtn,&QPushButton::clicked,this,&MainWindow::showCreateAvdDialog);
     connect(gpuCombo,&QComboBox::currentIndexChanged,this,[this]{applyLaunchOptionsFromUi();});
     connect(ramCombo,&QComboBox::currentIndexChanged,this,[this]{applyLaunchOptionsFromUi();});
     connect(cpuCombo,&QComboBox::currentIndexChanged,this,[this]{applyLaunchOptionsFromUi();});
@@ -899,9 +906,94 @@ void MainWindow::syncAvdSpecs(){
     auto name=selector?selector->currentText():QString{};
     if(name.isEmpty()){
         avdSpecs->setText("尚未选择虚拟设备");
+        if(playNotice)playNotice->setVisible(false);
     }else{
-        avdSpecs->setText(manager.avdProfile(name).summaryText());
+        auto prof=manager.avdProfile(name);
+        avdSpecs->setText(prof.summaryText());
+        if(playNotice)playNotice->setVisible(prof.valid&&prof.playStore);
     }
+}
+void MainWindow::showCreateAvdDialog(){
+    if(manager.running()||manager.working())return;
+    if(manager.systemImages.isEmpty()){
+        QMessageBox::information(this,"新建虚拟设备","当前 Android SDK 的 system-images 目录下未发现可用系统镜像。\n请先在本地 SDK 目录准备官方系统镜像后再创建设备。");
+        return;
+    }
+    QDialog dlg(this);
+    dlg.setObjectName("createAvdDialog");
+    dlg.setWindowTitle("新建独立虚拟设备（不覆盖已有 AVD）");
+    dlg.resize(540,370);
+    auto v=new QVBoxLayout(&dlg);v->setContentsMargins(20,18,20,18);v->setSpacing(12);
+    v->addWidget(label("选择已安装的官方系统镜像并创建新的独立 AVD，绝不覆盖或修改已有设备。","muted"));
+
+    auto form=new QFormLayout;form->setSpacing(10);
+    auto imgCombo=new QComboBox;imgCombo->setObjectName("newAvdImage");
+    for(int i=0;i<manager.systemImages.size();++i){
+        imgCombo->addItem(manager.systemImages[i].displayName(),i);
+    }
+    auto nameEdit=new QLineEdit;nameEdit->setObjectName("newAvdName");
+    auto suggestName=[&](int idx){
+        if(idx<0||idx>=manager.systemImages.size())return;
+        const auto& im=manager.systemImages[idx];
+        QString api=im.target;
+        if(api.startsWith("android-"))api="API_"+api.mid(8);
+        QString base=im.playStore?("Joe_Play_"+api):("Joe_"+api);
+        QString cand=base;
+        for(int n=2;manager.avds.contains(cand)&&n<50;++n)cand=QStringLiteral("%1_%2").arg(base).arg(n);
+        nameEdit->setText(cand);
+    };
+    suggestName(0);
+    auto ramBox=new QComboBox;ramBox->setObjectName("newAvdRam");
+    ramBox->addItem("3072 MB（Google Play / 16GB 宿主机推荐）",3072);
+    ramBox->addItem("2048 MB（轻量 AOSP 推荐）",2048);
+    ramBox->addItem("4096 MB（高性能）",4096);
+    auto cpuBox=new QComboBox;cpuBox->setObjectName("newAvdCores");
+    cpuBox->addItem("4 核（推荐）",4);
+    cpuBox->addItem("2 核",2);
+    cpuBox->addItem("6 核",6);
+    connect(imgCombo,&QComboBox::currentIndexChanged,&dlg,[&](int idx){
+        suggestName(idx);
+        if(idx>=0&&idx<manager.systemImages.size()){
+            ramBox->setCurrentIndex(manager.systemImages[idx].playStore?0:1);
+        }
+    });
+    if(!manager.systemImages.isEmpty()&&!manager.systemImages.first().playStore)ramBox->setCurrentIndex(1);
+
+    form->addRow("系统镜像",imgCombo);
+    form->addRow("设备名称",nameEdit);
+    form->addRow("内存上限",ramBox);
+    form->addRow("CPU 核数",cpuBox);
+    v->addLayout(form);
+
+    auto note=label("提示：Google Play 镜像为官方非 Root user 构建，支持登录 Google 账号与安装 Play 商店应用；受官方模拟器硬件限制，无法通过设备级 Play Integrity 强完整性认证。","muted");
+    v->addWidget(note);
+    auto errLabel=label("","muted");errLabel->setObjectName("newAvdError");errLabel->setStyleSheet("color:#9E3737;");
+    v->addWidget(errLabel);
+    v->addStretch();
+
+    auto btns=new QHBoxLayout;btns->addStretch();
+    auto cancelBtn=button("取消","cancelCreateAvd");
+    auto okBtn=button("创建设备","confirmCreateAvd","primary");
+    btns->addWidget(cancelBtn);btns->addWidget(okBtn);
+    v->addLayout(btns);
+
+    connect(cancelBtn,&QPushButton::clicked,&dlg,&QDialog::reject);
+    connect(okBtn,&QPushButton::clicked,&dlg,[&]{
+        int idx=imgCombo->currentData().toInt();
+        if(idx<0||idx>=manager.systemImages.size())return;
+        CreateAvdSpec spec;
+        spec.name=nameEdit->text().trimmed();
+        spec.image=manager.systemImages[idx];
+        spec.ramMb=ramBox->currentData().toInt();
+        spec.cores=cpuBox->currentData().toInt();
+        auto err=manager.createAvd(spec);
+        if(!err.isEmpty()){
+            errLabel->setText(err);
+        }else{
+            dlg.accept();
+        }
+    });
+    dlg.exec();
 }
 void MainWindow::applyViewMode(){
     if(!packageList)return;
@@ -993,6 +1085,7 @@ void MainWindow::syncUi(){
     bool ready=manager.canInstall();
     bool isRec=manager.recording();
     selector->setEnabled(!manager.running()&&!manager.working()&&selector->count()>0);
+    if(createAvdBtn)createAvdBtn->setEnabled(!manager.running()&&!manager.working()&&!manager.systemImages.isEmpty());
     if(launchGroup)launchGroup->setEnabled(!manager.running()&&!manager.working());
     launch->setEnabled(manager.canLaunch());
     stop->setEnabled(manager.canStop());
@@ -1085,8 +1178,11 @@ void MainWindow::syncUi(){
     count->setText(QStringLiteral("第三方应用  ·  %1").arg(manager.appEntries.size()));
     logButton->setEnabled(!manager.engineLog.isEmpty());
     auto val=[](const QString& text){return text.isEmpty()?QStringLiteral("未检测"):text;};
+    QStringList imgTags;
+    for(const auto& im:manager.systemImages)imgTags<<im.displayName();
     checks->setText("Engine     "+val(manager.engineVersion)+"\nADB         "+val(manager.adbVersion)+
-        "\n加速         "+val(manager.acceleration)+"\n设备         "+(manager.attached.isEmpty()?"无连接记录":manager.attached.join("，"))+
+        "\n加速         "+val(manager.acceleration)+"\n系统镜像   "+(imgTags.isEmpty()?QStringLiteral("未发现已安装系统镜像"):imgTags.join("；"))+
+        "\n设备         "+(manager.attached.isEmpty()?"无连接记录":manager.attached.join("，"))+
         "\n状态         "+manager.summary);
     if(exitRequested&&!manager.working()&&manager.running()&&s.phase!=Phase::Stopping)exitRequested=false;
 }

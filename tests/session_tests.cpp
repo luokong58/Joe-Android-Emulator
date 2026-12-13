@@ -38,5 +38,12 @@ int main(){
     CHECK(!installed(1,"Success","") && !installed(0,"Not a Success",""));
     s.start("Next",5556);
     CHECK(s.generation==2 && !s.bound && s.transport.empty());
+    // Pre-Ready adbd restart on Google Play user builds may assign a new transport_id while Job Object ownership holds.
+    Device bootDev{"emulator-5556","device","11"};
+    s.phase=Phase::Booting;
+    CHECK(s.bind(bootDev,"Next\r\nOK",true));
+    s.lost();
+    bootDev.transport="12";
+    CHECK(s.bind(bootDev,"Next\r\nOK",true) && s.transport=="12");
     std::cout<<"Session safety tests passed\n";
 }

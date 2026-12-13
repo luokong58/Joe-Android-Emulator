@@ -11,7 +11,7 @@ int main(int argc,char** argv) {
     auto b=[&](const char* id){return w.findChild<QPushButton*>(id);};
     if(!b("save")->isVisible()||b("start")->isEnabled()||b("install")->isEnabled())return 1;
     QTest::mouseClick(b("nav0"),Qt::LeftButton);
-    if(!b("start")->isVisible()||b("stop")->isEnabled()||b("screenshot")->isEnabled()||b("openShots")->isEnabled())return 2;
+    if(!b("start")->isVisible()||b("stop")->isEnabled()||b("screenshot")->isEnabled()||b("openShots")->isEnabled()||!b("createAvd")||b("createAvd")->isEnabled())return 2;
     auto* rt=w.findChild<QLabel*>("runtimeInfo");
     auto* hram=w.findChild<QLabel*>("hostRam");
     auto* gpu=w.findChild<QComboBox*>("gpuCombo");

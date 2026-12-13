@@ -63,11 +63,16 @@ bool bootReady(const std::string& property,const std::string& packagePath) {
 }
 void Session::start(std::string name,int port) {
     ++generation; avd=std::move(name); serial="emulator-"+std::to_string(port);
-    transport.clear(); bound=false; phase=Phase::Starting;
+    transport.clear(); bound=false; transportLocked=false; phase=Phase::Starting;
 }
-void Session::lost() {bound=false; phase=Phase::Lost;}
+void Session::lost() {
+    if(phase==Phase::Ready||phase==Phase::Installing) transportLocked=true;
+    bound=false; phase=Phase::Lost;
+}
 bool Session::bind(const Device& d,const std::string& reply,bool owned) {
-    bound=owned && !d.transport.empty() && (transport.empty()||d.transport==transport)
+    if(phase==Phase::Ready||phase==Phase::Installing) transportLocked=true;
+    const bool transportOk = transport.empty() || d.transport==transport || !transportLocked;
+    bound=owned && !d.transport.empty() && transportOk
         && d.serial==serial && d.status=="device" && sameAvd(reply,avd);
     if(bound) transport=d.transport;
     return bound;

@@ -110,3 +110,12 @@ Qt Widgets 主窗口与四个页面已接入。Windows 原生窗口中文显示�
   - **设备全局 HTTP 代理与宿主机代理一键映射**：支持一键将宿主机 `127.0.0.1:<port>` 映射为模拟器可访问的 `10.0.2.2:<port>`，一键应用与一键清除（`:0`），为 V1.6 Google Play 登录提供直接支撑。
 - 构建与验证：Release x64 零警告通过，CTest 5/5 通过（`3.43s`）；打包产物 `outputs\Joe-Android-Emulator-1.5.0-win-x64.zip`（SHA-256：`D2DB954FEFECA6E2201C4A54F07C53DAE7507552F9D1F9403ECE5BA3DA2277CD`）。
 - 真机 GUI 验收（`Joe_API_35`）：`11.14s` 就绪；只读识别宿主机适配器 `以太网` 与代理 `127.0.0.1:7897`；实测 Wi-Fi 关闭(`wifi_on=0`)/开启(`wifi_on=1`)、EDGE 弱网（`473600 bits/s`、`80~400 ms`）及恢复满速（`0 ms`）、HTTP 代理写入 `10.0.2.2:7890` 与清除 `:0` 全部由设备端回读确认；停机 `23.17s`，0 残留进程与端口。
+
+## 2026-12-13 · M13 · V1.6.0 Google 服务生态（官方 Google Play API 35）发布及真机验收通过
+
+- 官方镜像部署：下载并校验官方 `system-images;android-35;google_apis_playstore;x86_64`（`x86_64-35_r09.zip`，SHA-1 `2f0054868e6aab3c098acd3decba17a82aed4176` 精确匹配），安装于主仓库 `.deps\sdk\system-images\android-35\google_apis_playstore\x86_64\`。
+- 新增能力与关键修复：
+  - **系统镜像自动扫描与安全 AVD 创建向导**（`src/android/Sdk.{h,cpp}`、`MainWindow::showCreateAvdDialog`）：自动发现 `[Google Play]` / `[AOSP]` 镜像，新建独立 AVD（默认拒绝覆盖任何同名既有设备），在界面透明提示非 Root 特性、国内代理引导及模拟器无硬件 Play Integrity 认证边界。
+  - **Google Play `user` 构建首次启动 `adbd` 重连修复**（`src/domain/Session.{h,cpp}`）：修复首次开机 `adbd` 授权重启导致 `transport_id` 变更触发误锁「连接受限」的问题——在进入 `Ready` 前允许经 Windows Job Object 归属与 AVD 身份校验平滑重绑，进入 `Ready` 后严格锁死 `transport_id`（保留全部原有安全防劫持测试断言）。
+- 构建与验证：Release x64 零警告通过，CTest 5/5 通过（`1.45s`）；打包产物 `outputs\Joe-Android-Emulator-1.6.0-win-x64.zip`（SHA-256：`C04B70599DEEAD25B1C98CDBAF3869AE44F93500F21AE3398E347B592943F647`）。
+- 真机 GUI 验收（`Joe_Play_API_35`）：通过 Joe UI 向导新建独立 `Joe_Play_API_35`（`[Google Play] · API 35 · x86_64 · 3072M · 4 核`）；`21.28s` 启动就绪；确认 `ro.build.type=user`（真非 Root 官方构建）且 `com.google.android.gms` / `com.android.vending` / `com.google.android.gsf` 完整就绪；实测拉起 Google Play 商店登录页（`UnauthenticatedMainActivity`）、gRPC 双向剪贴板通道连通、gRPC 虚拟定位、宿主机代理一键映射 `10.0.2.2:7897`、截屏保存（`60 KB`）及 `23.27s` 安全停机全部通过；原有 `Joe_API_35.avd\config.ini` SHA-256 全程零变更，0 残留进程与端口。

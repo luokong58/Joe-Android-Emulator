@@ -32,6 +32,26 @@ struct AvdProfile {
     bool playStore = false;
     QString summaryText() const;
 };
+struct SystemImageInfo {
+    QString relativeSysDir;  // e.g. "system-images\\android-35\\google_apis_playstore\\x86_64\\"
+    QString fullDir;
+    QString target;          // e.g. "android-35"
+    QString tagId;           // e.g. "google_apis_playstore" or "default"
+    QString tagDisplay;      // e.g. "Google Play"
+    QString abi;             // e.g. "x86_64"
+    bool playStore = false;
+    QString displayName() const;
+};
+struct CreateAvdSpec {
+    QString name;
+    SystemImageInfo image;
+    int ramMb = 3072;
+    int cores = 4;
+    int width = 1080;
+    int height = 2280;
+    int density = 440;
+    int dataSizeGb = 10;
+};
 struct LaunchOptions {
     QString gpuMode = QStringLiteral("auto");  // "auto", "host", "swiftshader_indirect"
     int memoryMb = 0;    // 0 = AVD default, else [1024, 8192]
@@ -92,6 +112,9 @@ QMap<QString, QString> parsePackagesWithPaths(const QString& text);
 QMap<QString, AppMetaRecord> parseAppMetaOutput(const QString& text);
 AvdProfile readAvdProfile(const Sdk& sdk, const QString& avdName);
 AvdProfile parseAvdConfigText(const QString& avdName, const QString& configText);
+QVector<SystemImageInfo> listInstalledSystemImages(const QString& sdkRoot);
+bool isValidAvdName(const QString& name);
+QString createManagedAvd(const Sdk& sdk, const CreateAvdSpec& spec);
 struct RemoteShareFile {
     QString name;
     qint64 mtimeSec = 0;

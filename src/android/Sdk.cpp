@@ -305,6 +305,179 @@ AvdProfile readAvdProfile(const Sdk& sdk, const QString& avdName) {
     if(!cfgFile.open(QIODevice::ReadOnly|QIODevice::Text))return empty;
     return parseAvdConfigText(avdName,QString::fromUtf8(cfgFile.readAll()));
 }
+QString SystemImageInfo::displayName() const {
+    auto api=target;
+    if(api.startsWith(QStringLiteral("android-")))api=QStringLiteral("API ")+api.mid(8);
+    return QStringLiteral("%1 · %2 · %3 (%4)")
+        .arg(playStore?QStringLiteral("[Google Play]"):QStringLiteral("[AOSP]"),
+             api,abi,tagDisplay.isEmpty()?tagId:tagDisplay);
+}
+bool isValidAvdName(const QString& name) {
+    static const QRegularExpression valid(QStringLiteral("^[A-Za-z0-9_][A-Za-z0-9._-]{0,47}$"));
+    return valid.match(name).hasMatch() && !name.contains(QStringLiteral(".."));
+}
+QVector<SystemImageInfo> listInstalledSystemImages(const QString& sdkRoot) {
+    QVector<SystemImageInfo> result;
+    if(sdkRoot.isEmpty())return result;
+    QDir rootDir(sdkRoot+QStringLiteral("/system-images"));
+    if(!rootDir.exists())return result;
+    for(const auto& target:rootDir.entryList(QDir::Dirs|QDir::NoDotAndDotDot,QDir::Name|QDir::Reversed)){
+        QDir targetDir(rootDir.filePath(target));
+        for(const auto& tag:targetDir.entryList(QDir::Dirs|QDir::NoDotAndDotDot,QDir::Name)){
+            QDir tagDir(targetDir.filePath(tag));
+            for(const auto& abi:tagDir.entryList(QDir::Dirs|QDir::NoDotAndDotDot,QDir::Name)){
+                QDir abiDir(tagDir.filePath(abi));
+                if(!QFileInfo(abiDir.filePath(QStringLiteral("system.img"))).isFile())continue;
+                SystemImageInfo img;
+                img.target=target;
+                img.tagId=tag;
+                img.abi=abi;
+                img.fullDir=cleanPath(abiDir.absolutePath());
+                img.relativeSysDir=QStringLiteral("system-images\\%1\\%2\\%3\\").arg(target,tag,abi);
+                img.tagDisplay=(tag==QStringLiteral("google_apis_playstore"))?QStringLiteral("Google Play")
+                              :(tag==QStringLiteral("default")?QStringLiteral("Default Android System Image"):tag);
+                QFile sp(abiDir.filePath(QStringLiteral("source.properties")));
+                if(sp.open(QIODevice::ReadOnly|QIODevice::Text)){
+                    for(auto line:QString::fromUtf8(sp.readAll()).split('\n')){
+                        line=line.trimmed();
+                        if(line.startsWith(QStringLiteral("SystemImage.TagDisplay=")))
+                            img.tagDisplay=line.mid(23).trimmed();
+                        else if(line.startsWith(QStringLiteral("SystemImage.TagId=")))
+                            img.tagId=line.mid(18).trimmed();
+                    }
+                }
+                img.playStore=img.tagId.contains(QStringLiteral("playstore"),Qt::CaseInsensitive);
+                result.append(std::move(img));
+            }
+        }
+    }
+    // Put Google Play images first for discoverability
+    std::stable_sort(result.begin(),result.end(),[](const SystemImageInfo& a,const SystemImageInfo& b){
+        if(a.playStore!=b.playStore)return a.playStore;
+        return a.target>b.target;
+    });
+    return result;
+}
+QString createManagedAvd(const Sdk& sdk, const CreateAvdSpec& spec) {
+    if(!isValidAvdName(spec.name))
+        return QStringLiteral("AVD 名称仅允许字母、数字、下划线、点或连字符，长度 1~48。");
+    if(spec.image.relativeSysDir.isEmpty()||spec.image.target.isEmpty()||spec.image.abi.isEmpty()||
+       !QFileInfo(spec.image.fullDir+QStringLiteral("/system.img")).isFile()){
+        return QStringLiteral("所选系统镜像不完整（缺少 system.img）。");
+    }
+    QString baseDir=sdk.avdHome;
+    if(baseDir.isEmpty())baseDir=cleanPath(qEnvironmentVariable("ANDROID_AVD_HOME"));
+    if(baseDir.isEmpty())baseDir=cleanPath(QDir::homePath()+QStringLiteral("/.android/avd"));
+    if(baseDir.isEmpty()||!QDir().mkpath(baseDir))
+        return QStringLiteral("无法定位或创建 AVD 目录。");
+
+    const QString iniPath=baseDir+QStringLiteral("/")+spec.name+QStringLiteral(".ini");
+    const QString avdDir=baseDir+QStringLiteral("/")+spec.name+QStringLiteral(".avd");
+    if(QFileInfo::exists(iniPath)||QFileInfo::exists(avdDir)){
+        return QStringLiteral("已存在名为 %1 的虚拟设备，为保护已有数据已拒绝覆盖。").arg(spec.name);
+    }
+    if(!QDir().mkpath(avdDir))
+        return QStringLiteral("无法创建 AVD 数据目录。");
+
+    const int ramMb=std::clamp(spec.ramMb,1536,8192);
+    const int cores=std::clamp(spec.cores,1,8);
+    const int width=std::clamp(spec.width,480,2560);
+    const int height=std::clamp(spec.height,800,3200);
+    const int density=std::clamp(spec.density,160,640);
+    const int dataGb=std::clamp(spec.dataSizeGb,4,32);
+
+    const QString nativeAvdDir=QDir::toNativeSeparators(avdDir);
+    const QString iniText=QStringLiteral(
+        "avd.ini.encoding=UTF-8\n"
+        "path=%1\n"
+        "path.rel=avd\\%2.avd\n"
+        "target=%3\n").arg(nativeAvdDir,spec.name,spec.image.target);
+    QFile iniFile(iniPath);
+    if(!iniFile.open(QIODevice::WriteOnly|QIODevice::Truncate|QIODevice::Text)){
+        QDir(avdDir).removeRecursively();
+        return QStringLiteral("无法写入 AVD 索引文件 .ini。");
+    }
+    iniFile.write(iniText.toUtf8());
+    iniFile.close();
+
+    const QString cfgText=QStringLiteral(
+        "PlayStore.enabled=%1\n"
+        "abi.type=%2\n"
+        "avd.id=%3\n"
+        "avd.ini.encoding=UTF-8\n"
+        "avd.name=%3\n"
+        "disk.cachePartition=yes\n"
+        "disk.cachePartition.size=66MB\n"
+        "disk.dataPartition.size=%4G\n"
+        "fastboot.forceColdBoot=no\n"
+        "fastboot.forceFastBoot=yes\n"
+        "hw.accelerometer=yes\n"
+        "hw.audioInput=yes\n"
+        "hw.audioOutput=yes\n"
+        "hw.battery=yes\n"
+        "hw.camera.back=emulated\n"
+        "hw.camera.front=emulated\n"
+        "hw.cpu.arch=%2\n"
+        "hw.cpu.ncore=%5\n"
+        "hw.dPad=no\n"
+        "hw.device.manufacturer=Google\n"
+        "hw.device.name=pixel_4\n"
+        "hw.gps=yes\n"
+        "hw.gpu.enabled=yes\n"
+        "hw.gpu.mode=auto\n"
+        "hw.gsmModem=yes\n"
+        "hw.gyroscope=yes\n"
+        "hw.initialOrientation=portrait\n"
+        "hw.keyboard=yes\n"
+        "hw.lcd.density=%6\n"
+        "hw.lcd.height=%7\n"
+        "hw.lcd.width=%8\n"
+        "hw.mainKeys=no\n"
+        "hw.ramSize=%9M\n"
+        "hw.screen=multi-touch\n"
+        "hw.sdCard=yes\n"
+        "hw.sensors.orientation=yes\n"
+        "hw.sensors.proximity=yes\n"
+        "hw.trackBall=no\n"
+        "hw.useext4=yes\n"
+        "image.sysdir.1=%10\n"
+        "runtime.network.latency=none\n"
+        "runtime.network.speed=full\n"
+        "sdcard.size=512 MB\n"
+        "showDeviceFrame=no\n"
+        "tag.display=%11\n"
+        "tag.id=%12\n"
+        "target=%13\n"
+        "vm.heapSize=256M\n")
+        .arg(spec.image.playStore?QStringLiteral("yes"):QStringLiteral("no"),
+             spec.image.abi,
+             spec.name)
+        .arg(dataGb)
+        .arg(cores)
+        .arg(density)
+        .arg(height)
+        .arg(width)
+        .arg(ramMb)
+        .arg(spec.image.relativeSysDir,
+             spec.image.tagDisplay.isEmpty()?spec.image.tagId:spec.image.tagDisplay,
+             spec.image.tagId,
+             spec.image.target);
+    QFile cfgFile(avdDir+QStringLiteral("/config.ini"));
+    if(!cfgFile.open(QIODevice::WriteOnly|QIODevice::Truncate|QIODevice::Text)){
+        QFile::remove(iniPath);
+        QDir(avdDir).removeRecursively();
+        return QStringLiteral("无法写入 AVD config.ini。");
+    }
+    cfgFile.write(cfgText.toUtf8());
+    cfgFile.close();
+
+    // Copy seed userdata.img from system image if available (matches official avdmanager behavior)
+    const QString seedUserdata=spec.image.fullDir+QStringLiteral("/userdata.img");
+    if(QFileInfo(seedUserdata).isFile()){
+        QFile::copy(seedUserdata,avdDir+QStringLiteral("/userdata.img"));
+    }
+    return {};
+}
 LaunchOptions normalizeLaunchOptions(const LaunchOptions& opt) {
     LaunchOptions out;
     if(opt.gpuMode==QStringLiteral("host")||opt.gpuMode==QStringLiteral("swiftshader_indirect")||

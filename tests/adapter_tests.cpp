@@ -107,6 +107,24 @@ int main(int argc,char** argv) {
     REQUIRE(sanitizeProxyEndpoint("http://10.0.2.2:7890/")=="10.0.2.2:7890" && sanitizeProxyEndpoint("bad:99999").isEmpty());
     REQUIRE(mapHostProxyForEmulator("127.0.0.1:7890")=="10.0.2.2:7890");
     REQUIRE(mapHostProxyForEmulator("http=localhost:10809;https=localhost:10809")=="10.0.2.2:10809");
+    REQUIRE(isValidAvdName("Joe_Play_API_35") && !isValidAvdName("../evil") && !isValidAvdName("bad name"));
+    {
+        QString tmpRoot=QDir::tempPath()+"/joe_avd_test_"+QString::number(QCoreApplication::applicationPid());
+        QDir(tmpRoot).removeRecursively();
+        QString sysImg=tmpRoot+"/sdk/system-images/android-35/google_apis_playstore/x86_64";
+        QDir().mkpath(sysImg);
+        QFile f(sysImg+"/system.img");REQUIRE(f.open(QIODevice::WriteOnly));f.write("img");f.close();
+        auto imgs=listInstalledSystemImages(tmpRoot+"/sdk");
+        REQUIRE(imgs.size()==1 && imgs[0].playStore && imgs[0].abi=="x86_64");
+        Sdk testSdk{tmpRoot+"/sdk",tmpRoot+"/avd"};
+        CreateAvdSpec spec;spec.name="Joe_Play_Test";spec.image=imgs[0];spec.ramMb=3072;spec.cores=4;
+        REQUIRE(createManagedAvd(testSdk,spec).isEmpty());
+        // Must refuse overwriting an existing AVD
+        REQUIRE(!createManagedAvd(testSdk,spec).isEmpty());
+        auto prof=readAvdProfile(testSdk,"Joe_Play_Test");
+        REQUIRE(prof.valid && prof.playStore && prof.ramSize=="3072M" && prof.cpuCores==4);
+        QDir(tmpRoot).removeRecursively();
+    }
     REQUIRE(userError({1,{},"Failure [INSTALL_FAILED_ALREADY_EXISTS]"}).contains("拒绝覆盖"));
     Runner runner;
     auto run=[&](QString exe,QStringList a,int timeout){

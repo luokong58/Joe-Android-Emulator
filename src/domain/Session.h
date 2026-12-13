@@ -29,5 +29,6 @@ public:
     Phase phase = Phase::Missing;
     unsigned long long generation = 0;
     bool bound = false;
+    bool transportLocked = false;
 };
 }

@@ -28,14 +28,14 @@ private:
     QSettings prefs;
     QStackedWidget* pages=nullptr;
     QMap<int,QPushButton*> nav;
-    QLabel *badge{},*status{},*runtimeInfo{},*connected{},*avdSpecs{},*hostRam{};
+    QLabel *badge{},*status{},*runtimeInfo{},*connected{},*avdSpecs{},*playNotice{},*hostRam{};
     QLabel *appStatus{},*checks{},*configInfo{},*count{},*sideStatus{};
     QLabel *clipStatus{},*recordStatus{},*shareStatus{},*gpsStatus{},*routeInfo{};
     QLabel *hostNetInfo{},*netStatus{},*netReadout{};
     QPlainTextEdit* logs{};
     QComboBox *selector{},*gpuCombo{},*ramCombo{},*cpuCombo{},*cityCombo{},*routeSpeedCombo{},*netSpeedCombo{},*netDelayCombo{};
     QCheckBox *coldBootCheck{},*noAudioCheck{},*clipSyncCheck{},*shareSyncCheck{},*gcj02Check{},*routeLoopCheck{};
-    QPushButton *launch{},*stop{},*screenshot{},*openShots{},*quickRecordBtn{},*refresh{};
+    QPushButton *launch{},*stop{},*screenshot{},*openShots{},*quickRecordBtn{},*refresh{},*createAvdBtn{};
     QPushButton *install{},*viewToggle{},*launchAppBtn{},*appDetailBtn{},*uninstallAppBtn{},*reload{},*save{},*logButton{};
     QPushButton *pushClipBtn{},*recordBtn{},*openVideosBtn{},*sendFileBtn{},*syncShareBtn{},*openShareBtn{};
     QPushButton *applyGpsBtn{},*importRouteBtn{},*playRouteBtn{},*stopRouteBtn{};
@@ -70,6 +70,7 @@ private:
     QString selectedPackage() const;
     void updateAppButtons();
     void showSelectedAppDetails();
+    void showCreateAvdDialog();
     void chooseApk();
     void confirmAndInstallApk(const QString& file);
     void confirmAndUninstallSelected();

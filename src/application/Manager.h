@@ -38,11 +38,13 @@ public:
     QString summary, engineVersion, adbVersion, acceleration, lastError, engineLog, lastInstall, lastScreenshot, lastRecording, lastTransfer, lastLocationStatus, lastNetworkStatus, deviceNetworkReadout;
     QStringList avds, apps, attached;
     QVector<AppEntry> appEntries;
+    QVector<SystemImageInfo> systemImages;
     qint64 uptimeSeconds = 0;
     quint64 engineMemoryMB = 0;
     quint32 engineProcessCount = 0;
     int recordingSeconds = 0;
     void configure(Sdk config);
+    QString createAvd(const CreateAvdSpec& spec);
     void start(const QString& name);
     void stop();
     void install(const QString& path);
