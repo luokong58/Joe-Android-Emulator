@@ -320,7 +320,7 @@ LaunchOptions normalizeLaunchOptions(const LaunchOptions& opt) {
     return out;
 }
 std::vector<std::wstring> buildLaunchArguments(const std::wstring& avdName, int port,
-                                               const LaunchOptions& rawOpt) {
+                                               const LaunchOptions& rawOpt, int grpcPort) {
     auto opt=normalizeLaunchOptions(rawOpt);
     std::vector<std::wstring> args{
         L"-avd",avdName,
@@ -328,6 +328,11 @@ std::vector<std::wstring> buildLaunchArguments(const std::wstring& avdName, int 
         L"-accel",L"on",
         L"-gpu",opt.gpuMode.toStdWString()
     };
+    if(grpcPort>0&&grpcPort<=65535){
+        args.push_back(L"-grpc");
+        args.push_back(std::to_wstring(grpcPort));
+        args.push_back(L"-grpc-use-token");
+    }
     if(opt.memoryMb>0){
         args.push_back(L"-memory");
         args.push_back(std::to_wstring(opt.memoryMb));
@@ -339,6 +344,56 @@ std::vector<std::wstring> buildLaunchArguments(const std::wstring& avdName, int 
     if(opt.coldBoot)args.push_back(L"-no-snapshot-load");
     if(opt.noAudio)args.push_back(L"-no-audio");
     return args;
+}
+int pickGrpcPort(const std::vector<int>& occupied) {
+    for(int p=8554;p<=8584;++p){
+        if(std::none_of(occupied.begin(),occupied.end(),[p](int q){return q==p;}))return p;
+    }
+    return 0;
+}
+QString readConsoleAuthToken() {
+    QFile f(QDir::homePath()+QStringLiteral("/.emulator_console_auth_token"));
+    if(!f.open(QIODevice::ReadOnly|QIODevice::Text))return {};
+    return QString::fromUtf8(f.readAll()).trimmed();
+}
+QString sanitizeShareFileName(const QString& name) {
+    auto n=name.trimmed();
+    if(n.isEmpty()||n==QStringLiteral(".")||n==QStringLiteral(".."))return {};
+    if(n.contains('/')||n.contains('\\')||n.contains(':')||n.contains(QStringLiteral("..")))return {};
+    for(QChar ch:n){
+        if(ch.unicode()<32||ch==QLatin1Char('<')||ch==QLatin1Char('>')||ch==QLatin1Char('"')||
+           ch==QLatin1Char('|')||ch==QLatin1Char('?')||ch==QLatin1Char('*'))return {};
+    }
+    return n;
+}
+QVector<RemoteShareFile> parseDeviceShareListing(const QString& text) {
+    QVector<RemoteShareFile> out;
+    for(auto line:text.split('\n')){
+        line=line.trimmed();
+        if(line.isEmpty())continue;
+        auto parts=line.split(QLatin1Char('|'));
+        if(parts.size()<3)continue;
+        bool okM=false,okS=false;
+        qint64 mtime=parts[0].toLongLong(&okM);
+        qint64 size=parts[1].toLongLong(&okS);
+        QString rawPath=parts.mid(2).join(QLatin1Char('|')).trimmed();
+        QString base=rawPath.section(QLatin1Char('/'),-1);
+        auto clean=sanitizeShareFileName(base);
+        if(!okM||!okS||clean.isEmpty()||clean.startsWith(QLatin1Char('.')))continue;
+        out.append({clean,mtime,size});
+    }
+    return out;
+}
+QStringList screenrecordArguments(const QString& serial, const QString& remotePath, int maxSeconds) {
+    int limit=std::clamp(maxSeconds,5,180);
+    return {"-s",serial,"shell","screenrecord","--bit-rate","6000000",
+            "--time-limit",QString::number(limit),remotePath};
+}
+bool isValidMp4File(const QString& filePath) {
+    QFile f(filePath);
+    if(!f.open(QIODevice::ReadOnly)||f.size()<1024)return false;
+    QByteArray head=f.read(64);
+    return head.contains("ftyp");
 }
 QString findAapt2(const QString& sdkRoot) {
     if(sdkRoot.isEmpty())return {};

@@ -22,6 +22,8 @@ int main(int argc,char** argv) {
     if(!b("install")->isVisible()||b("reload")->isEnabled()||b("launchApp")->isEnabled()||b("appDetail")->isEnabled()||b("uninstallApp")->isEnabled())return 3;
     QTest::mouseClick(b("viewToggle"),Qt::LeftButton);
     QTest::mouseClick(b("viewToggle"),Qt::LeftButton);
+    QTest::mouseClick(b("nav4"),Qt::LeftButton);
+    if(!b("recordBtn")->isVisible()||b("recordBtn")->isEnabled()||b("sendFile")->isEnabled()||b("pushClip")->isEnabled())return 6;
     QTest::mouseClick(b("nav2"),Qt::LeftButton);
     if(w.findChild<QPlainTextEdit*>("logs")->toPlainText().isEmpty())return 4;
     QTest::mouseClick(b("nav3"),Qt::LeftButton);

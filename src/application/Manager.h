@@ -1,8 +1,12 @@
 #pragma once
+#include "android/GrpcClient.h"
+#include "android/ProtoWire.h"
 #include "android/Sdk.h"
 #include "domain/Session.h"
 #include "platform/Host.h"
 #include <QElapsedTimer>
+#include <QFileSystemWatcher>
+#include <QProcess>
 #include <QTimer>
 
 namespace joe {
@@ -17,15 +21,22 @@ public:
     AvdProfile avdProfile(const QString& name) const {return profiles.value(name);}
     bool running() const {return active;}
     bool working() const {return busy;}
+    bool grpcReady() const {return active && grpc.isConnected();}
+    bool recording() const {return recorderProc != nullptr || recordStopping;}
+    bool clipboardSync() const {return clipSyncEnabled;}
+    bool sharedSync() const {return shareSyncEnabled;}
+    QString sharedFolder() const {return shareDirPath;}
+    GrpcClient& grpcClient() {return grpc;}
     bool canLaunch() const;
     bool canStop() const;
     bool canInstall() const;
-    QString summary, engineVersion, adbVersion, acceleration, lastError, engineLog, lastInstall, lastScreenshot;
+    QString summary, engineVersion, adbVersion, acceleration, lastError, engineLog, lastInstall, lastScreenshot, lastRecording, lastTransfer;
     QStringList avds, apps, attached;
     QVector<AppEntry> appEntries;
     qint64 uptimeSeconds = 0;
     quint64 engineMemoryMB = 0;
     quint32 engineProcessCount = 0;
+    int recordingSeconds = 0;
     void configure(Sdk config);
     void start(const QString& name);
     void stop();
@@ -33,6 +44,14 @@ public:
     void launchApp(const QString& packageName);
     void uninstallApp(const QString& packageName);
     void captureScreenshot(const QString& savePath);
+    void setClipboardSyncEnabled(bool enabled);
+    void pushClipboardText(const QString& text, bool force = false);
+    void pushFileToDevice(const QString& localFilePath);
+    void setSharedFolder(const QString& dirPath);
+    void setSharedSyncEnabled(bool enabled);
+    void syncSharedFolderNow();
+    void startRecording(const QString& targetLocalMp4 = {});
+    void stopRecording();
     void refreshApps();
     void inspect();
 signals:
@@ -41,12 +60,30 @@ signals:
     void settingsValid();
     void ended();
     void screenshotSaved(QString path);
+    void recordingSaved(QString path);
+    void guestClipboardReceived(QString text);
 private:
     using Callback=Runner::Callback;
     using Next=std::function<void()>;
     Runner runner;
     EngineJob job;
+    GrpcClient grpc;
     QTimer timer;
+    QTimer recordTimer;
+    QTimer sharePollTimer;
+    QTimer shareDebounceTimer;
+    QFileSystemWatcher shareWatcher;
+    QProcess* recorderProc = nullptr;
+    QString recordRemotePath, recordLocalPath;
+    bool recordStopping = false;
+    bool clipSyncEnabled = true;
+    std::uint32_t clipStreamId = 0;
+    QString lastSyncedClip;
+    QString shareDirPath;
+    bool shareSyncEnabled = false;
+    bool shareSyncInFlight = false;
+    QMap<QString, qint64> syncedLocalMtime;
+    QMap<QString, qint64> syncedRemoteMtime;
     QElapsedTimer elapsed;
     QElapsedTimer sessionClock;
     Sdk paths;
@@ -62,6 +99,14 @@ private:
     bool afterPoll(Next action);
     void finishPoll();
     int port=0;
+    int grpcPort=0;
+    void ensureGrpcConnected();
+    void startClipboardStream();
+    void stopClipboardStream();
+    void finalizeRecording();
+    void runSharedSyncStep(unsigned long long gen);
+    void pushSharedQueue(QStringList files, unsigned long long gen, std::function<void()> done);
+    void pullSharedQueue(QVector<RemoteShareFile> files, unsigned long long gen);
     std::vector<Device> before;
     void finish(QString message={},bool failed=false);
     void setBusy(Phase phase,const QString& message);

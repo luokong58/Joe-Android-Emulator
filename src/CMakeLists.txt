@@ -1,11 +1,11 @@
 if(NOT DEFINED Qt6_DIR AND EXISTS "${PROJECT_SOURCE_DIR}/.deps/Qt/lib/cmake/Qt6")
   list(PREPEND CMAKE_PREFIX_PATH "${PROJECT_SOURCE_DIR}/.deps/Qt")
 endif()
-find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui Widgets)
+find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui Widgets Network)
 qt_standard_project_setup()
-add_library(joe_android android/Sdk.cpp)
+add_library(joe_android android/Sdk.cpp android/ProtoWire.cpp android/GrpcClient.cpp android/GrpcClient.h)
 target_include_directories(joe_android PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
-target_link_libraries(joe_android PUBLIC Qt6::Core)
+target_link_libraries(joe_android PUBLIC Qt6::Core Qt6::Network)
 qt_add_resources(joe_android "joe_appmeta_res"
     PREFIX "/joe"
     BASE "android/appmeta"

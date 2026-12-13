@@ -1,3 +1,4 @@
+#include "android/ProtoWire.h"
 #include "android/Sdk.h"
 #include <QCoreApplication>
 #include <QDir>
@@ -74,6 +75,20 @@ int main(int argc,char** argv) {
     REQUIRE(badging2.label=="Joe Device Check");
     QFile dexRes(":/joe/joe-appmeta.dex");
     REQUIRE(dexRes.open(QIODevice::ReadOnly) && dexRes.read(4)=="dex\n");
+    REQUIRE(decodeClipData(encodeClipData("你好 Joe Clipboard 123"))=="你好 Joe Clipboard 123");
+    GpsFix gf;gf.passiveUpdate=false;gf.latitude=31.2304;gf.longitude=121.4737;gf.altitude=12.5;gf.speed=3.2;gf.bearing=90.0;gf.satellites=9;
+    auto gf2=decodeGpsState(encodeGpsState(gf));
+    REQUIRE(!gf2.passiveUpdate && std::abs(gf2.latitude-31.2304)<1e-6 && std::abs(gf2.longitude-121.4737)<1e-6 && gf2.satellites==9);
+    REQUIRE(pickGrpcPort({8554,8555})==8556);
+    REQUIRE(sanitizeShareFileName("photo_01.jpg")=="photo_01.jpg");
+    REQUIRE(sanitizeShareFileName("../evil.txt").isEmpty() && sanitizeShareFileName("a/b").isEmpty());
+    auto shareList=parseDeviceShareListing("1700000001|1024|/sdcard/Download/JoeShared/doc.txt\n1700000002|50|/sdcard/Download/JoeShared/.hidden\n");
+    REQUIRE(shareList.size()==1 && shareList[0].name=="doc.txt" && shareList[0].sizeBytes==1024);
+    auto recArgs=screenrecordArguments("emulator-5554","/sdcard/Movies/t.mp4",300);
+    REQUIRE(recArgs.contains("screenrecord") && recArgs.contains("180"));
+    auto grpcFlags=buildLaunchArguments(L"Joe_API_35",5554,rawOpt,8554);
+    REQUIRE(std::find(grpcFlags.begin(),grpcFlags.end(),L"-grpc")!=grpcFlags.end());
+    REQUIRE(std::find(grpcFlags.begin(),grpcFlags.end(),L"-grpc-use-token")!=grpcFlags.end());
     REQUIRE(userError({1,{},"Failure [INSTALL_FAILED_ALREADY_EXISTS]"}).contains("拒绝覆盖"));
     Runner runner;
     auto run=[&](QString exe,QStringList a,int timeout){

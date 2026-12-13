@@ -1,5 +1,6 @@
 #include "MainWindow.h"
 #include <QApplication>
+#include <QClipboard>
 #include <QDateTime>
 #include <QDesktopServices>
 #include <QDragEnterEvent>
@@ -43,6 +44,9 @@ QIcon glyph(int id,QColor ink=QColor("#D2DFEE")){
         p.setPen(QPen(QColor("#10283C"),4.0,Qt::SolidLine,Qt::RoundCap));
         p.drawLine(20,9,20,18);p.drawArc(QRectF(9,12.5,11,11),0,-164*16);
         p.drawLine(14,9,20,9);
+    }else if(id==5){
+        p.drawLine(6,11,26,11);p.drawPolyline(QPolygonF{{20,6},{26,11},{20,16}});
+        p.drawLine(26,21,6,21);p.drawPolyline(QPolygonF{{12,16},{6,21},{12,26}});
     }
     QIcon icon(pm);icon.addPixmap(pm,QIcon::Disabled);return icon;
 }
@@ -71,12 +75,12 @@ QString formatDuration(qint64 seconds){
         .arg(m,2,10,QChar('0'))
         .arg(s,2,10,QChar('0'));
 }
-QString singleDroppedApk(const QMimeData* mime){
+QString singleDroppedFile(const QMimeData* mime){
     if(!mime||!mime->hasUrls())return {};
     auto urls=mime->urls();
     if(urls.size()!=1||!urls.first().isLocalFile())return {};
     auto file=urls.first().toLocalFile();
-    return file.endsWith(QStringLiteral(".apk"),Qt::CaseInsensitive)?file:QString{};
+    return QFileInfo(file).isFile()?file:QString{};
 }
 QIcon makeRoundedAppIcon(const AppEntry& entry){
     constexpr int sz=96;
@@ -199,21 +203,46 @@ MainWindow::MainWindow(const QString& sdk,const QString& avdHome):
     brand->addLayout(text,1);left->addLayout(brand);left->addSpacing(25);
     left->addWidget(label("   工作区","section"));left->addSpacing(2);
     auto group=new QButtonGroup(this);
-    const QStringList names={"虚拟设备","应用桌面","运行诊断","环境设置"};
-    for(int i=0;i<names.size();i++){
-        auto navBtn=button("   "+names.at(i),"nav","nav");
-        navBtn->setObjectName("nav"+QString::number(i));navBtn->setCheckable(true);
-        navBtn->setIcon(glyph(i));navBtn->setIconSize({22,22});
-        nav<<navBtn;group->addButton(navBtn,i);left->addWidget(navBtn);
-        connect(navBtn,&QPushButton::clicked,this,[this,i]{selectPage(i);});
+    struct NavItem { int page; int iconId; const char* objName; QString title; };
+    const QList<NavItem> navItems={
+        {0,0,"nav0","虚拟设备"},
+        {1,1,"nav1","应用桌面"},
+        {4,5,"nav4","互通工具"},
+        {2,2,"nav2","运行诊断"},
+        {3,3,"nav3","环境设置"},
+    };
+    for(const auto& item:navItems){
+        auto navBtn=button("   "+item.title,"nav","nav");
+        navBtn->setObjectName(item.objName);navBtn->setCheckable(true);
+        navBtn->setIcon(glyph(item.iconId));navBtn->setIconSize({22,22});
+        nav.insert(item.page,navBtn);group->addButton(navBtn,item.page);left->addWidget(navBtn);
+        int pageIdx=item.page;
+        connect(navBtn,&QPushButton::clicked,this,[this,pageIdx]{selectPage(pageIdx);});
     }
     left->addStretch();sideStatus=label("","sideStatus");left->addWidget(sideStatus);
-    left->addWidget(label("  v1.2.0    /    Windows x64","caption"));
+    left->addWidget(label("  v1.3.0    /    Windows x64","caption"));
     pages=new QStackedWidget;row->addWidget(pages,1);
-    pages->addWidget(devicePage());pages->addWidget(appsPage());
-    pages->addWidget(diagnosticsPage());pages->addWidget(settingsPage());
+    pages->addWidget(devicePage());       // 0
+    pages->addWidget(appsPage());         // 1
+    pages->addWidget(diagnosticsPage());  // 2
+    pages->addWidget(settingsPage());     // 3
+    pages->addWidget(interopPage());      // 4
     connect(&manager,&Manager::journal,this,&MainWindow::log);
     connect(&manager,&Manager::changed,this,&MainWindow::syncUi);
+    connect(&manager,&Manager::guestClipboardReceived,this,[this](const QString& text){
+        if(auto* cb=QApplication::clipboard()){
+            ignoreHostClip=true;
+            cb->setText(text);
+            ignoreHostClip=false;
+        }
+    });
+    if(auto* cb=QApplication::clipboard()){
+        connect(cb,&QClipboard::dataChanged,this,[this,cb]{
+            if(ignoreHostClip)return;
+            auto t=cb->text();
+            if(!t.isEmpty())manager.pushClipboardText(t,false);
+        });
+    }
     connect(&manager,&Manager::settingsValid,this,[this]{
         if(!persist)return;
         prefs.setValue("sdk",manager.sdk().root);prefs.setValue("avd",manager.sdk().avdHome);
@@ -223,6 +252,7 @@ MainWindow::MainWindow(const QString& sdk,const QString& avdHome):
     });
     connect(&manager,&Manager::ended,this,[this]{if(exitRequested)QTimer::singleShot(0,this,&QWidget::close);});
     loadLaunchOptions();
+    loadInteropOptions();
     auto root=sdk.isEmpty()?prefs.value("sdk").toString():sdk;
     if(root.isEmpty())root=Sdk::detect();
     auto avd=sdk.isEmpty()&&avdHome.isEmpty()?prefs.value("avd").toString():avdHome;
@@ -231,7 +261,8 @@ MainWindow::MainWindow(const QString& sdk,const QString& avdHome):
     manager.configure({root,avd});
 }
 void MainWindow::selectPage(int index){
-    pages->setCurrentIndex(index);nav.at(index)->setChecked(true);
+    pages->setCurrentIndex(index);
+    if(auto* b=nav.value(index))b->setChecked(true);
 }
 QWidget* MainWindow::devicePage(){
     auto page=new QWidget;
@@ -248,8 +279,8 @@ QWidget* MainWindow::devicePage(){
     avdSpecs=label("","muted");avdSpecs->setObjectName("avdSpecs");info->addWidget(avdSpecs);
     connected=label("","muted");info->addWidget(connected);
     auto actions=new QHBoxLayout;launch=button("启动设备","start","primary");stop=button("停止设备","stop","stop");
-    screenshot=button("截取画面","screenshot");openShots=button("截图目录","openShots");
-    actions->addWidget(launch);actions->addWidget(stop);actions->addWidget(screenshot);actions->addWidget(openShots);actions->addStretch();info->addLayout(actions);
+    screenshot=button("截取画面","screenshot");quickRecordBtn=button("开始录屏","quickRecord");openShots=button("截图目录","openShots");
+    actions->addWidget(launch);actions->addWidget(stop);actions->addWidget(screenshot);actions->addWidget(quickRecordBtn);actions->addWidget(openShots);actions->addStretch();info->addLayout(actions);
     v->addWidget(hero);
 
     launchGroup=panel();
@@ -304,6 +335,10 @@ QWidget* MainWindow::devicePage(){
     connect(launch,&QPushButton::clicked,this,[this]{manager.start(selector->currentText());});
     connect(stop,&QPushButton::clicked,&manager,&Manager::stop);
     connect(screenshot,&QPushButton::clicked,this,&MainWindow::takeScreenshot);
+    connect(quickRecordBtn,&QPushButton::clicked,this,[this]{
+        if(manager.recording())manager.stopRecording();
+        else manager.startRecording();
+    });
     connect(openShots,&QPushButton::clicked,this,[this]{
         if(!manager.lastScreenshot.isEmpty()){
             QDesktopServices::openUrl(QUrl::fromLocalFile(QFileInfo(manager.lastScreenshot).absolutePath()));
@@ -366,6 +401,116 @@ QWidget* MainWindow::appsPage(){
     connect(reload,&QPushButton::clicked,&manager,&Manager::refreshApps);
     return page;
 }
+QWidget* MainWindow::interopPage(){
+    auto page=new QWidget;
+    auto v=pageLayout(page,"互通工具","支持文件快传、可控双向同步共享目录、基于官方 gRPC 的双向剪贴板及原生 H.264 MP4 录屏。");
+
+    // 1. 双向剪贴板卡片
+    auto clipCard=panel();
+    auto cLayout=new QVBoxLayout(clipCard);cLayout->setContentsMargins(20,16,20,16);cLayout->setSpacing(10);
+    auto cRow=new QHBoxLayout;
+    cRow->addWidget(label("双向剪贴板（官方 gRPC）","sub"),1);
+    clipSyncCheck=new QCheckBox("自动双向同步");clipSyncCheck->setObjectName("clipSyncCheck");
+    pushClipBtn=button("发送本机剪贴板","pushClip");
+    cRow->addWidget(clipSyncCheck);cRow->addWidget(pushClipBtn);
+    cLayout->addLayout(cRow);
+    clipStatus=label("未连接 · 启动模拟器后自动建立 gRPC 剪贴板通道","muted");clipStatus->setObjectName("clipStatus");
+    cLayout->addWidget(clipStatus);
+    v->addWidget(clipCard);
+
+    // 2. MP4 录屏卡片
+    auto recCard=panel();
+    auto rLayout=new QVBoxLayout(recCard);rLayout->setContentsMargins(20,16,20,16);rLayout->setSpacing(10);
+    auto rRow=new QHBoxLayout;
+    rRow->addWidget(label("MP4 录屏（原生 H.264，单段上限 180 秒）","sub"),1);
+    recordBtn=button("开始录屏","recordBtn","primary");
+    openVideosBtn=button("视频目录","openVideos");
+    rRow->addWidget(recordBtn);rRow->addWidget(openVideosBtn);
+    rLayout->addLayout(rRow);
+    recordStatus=label("未录制 · 停止后自动拉回至本机“视频\\JoeAndroidEmulator”目录","muted");recordStatus->setObjectName("recordStatus");
+    rLayout->addWidget(recordStatus);
+    v->addWidget(recCard);
+
+    // 3. 文件互传与可控双向同步共享目录卡片
+    auto shareCard=panel();
+    auto sLayout=new QVBoxLayout(shareCard);sLayout->setContentsMargins(20,16,20,16);sLayout->setSpacing(10);
+    auto sHead=new QHBoxLayout;
+    sHead->addWidget(label("文件快传与双向同步共享目录","sub"),1);
+    sendFileBtn=button("发送单个文件到设备","sendFile");
+    sHead->addWidget(sendFileBtn);
+    sLayout->addLayout(sHead);
+    auto pRow=new QHBoxLayout;
+    sharePathEdit=new QLineEdit;sharePathEdit->setObjectName("sharePathEdit");
+    sharePathEdit->setPlaceholderText("选择本机共享目录，与设备 /sdcard/Download/JoeShared 同步");
+    auto browseShare=button("浏览…","browseShare");
+    pRow->addWidget(sharePathEdit,1);pRow->addWidget(browseShare);
+    sLayout->addLayout(pRow);
+    auto sCtrl=new QHBoxLayout;
+    shareSyncCheck=new QCheckBox("开启自动双向同步（冲突保留副本，不改内核）");shareSyncCheck->setObjectName("shareSyncCheck");
+    syncShareBtn=button("立即双向同步","syncShare");
+    openShareBtn=button("打开共享目录","openShare");
+    sCtrl->addWidget(shareSyncCheck,1);sCtrl->addWidget(syncShareBtn);sCtrl->addWidget(openShareBtn);
+    sLayout->addLayout(sCtrl);
+    shareStatus=label("拖入非 .apk 文件到主窗口也可直接快传至设备共享目录。","muted");shareStatus->setObjectName("shareStatus");
+    sLayout->addWidget(shareStatus);
+    v->addWidget(shareCard);
+    v->addStretch();
+
+    connect(clipSyncCheck,&QCheckBox::toggled,this,[this](bool on){
+        prefs.setValue("interop/clipSync",on);prefs.sync();
+        manager.setClipboardSyncEnabled(on);
+    });
+    connect(pushClipBtn,&QPushButton::clicked,this,[this]{
+        if(auto* cb=QApplication::clipboard()){
+            auto t=cb->text();
+            if(t.isEmpty()){clipStatus->setText("当前 Windows 剪贴板为空。");return;}
+            manager.pushClipboardText(t,true);
+        }
+    });
+    connect(recordBtn,&QPushButton::clicked,this,[this]{
+        if(manager.recording())manager.stopRecording();
+        else manager.startRecording();
+    });
+    connect(openVideosBtn,&QPushButton::clicked,this,[this]{
+        if(!manager.lastRecording.isEmpty()){
+            QDesktopServices::openUrl(QUrl::fromLocalFile(QFileInfo(manager.lastRecording).absolutePath()));
+        }
+    });
+    connect(sendFileBtn,&QPushButton::clicked,this,[this]{
+        if(!manager.canInstall())return;
+        auto initial=QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
+        auto file=QFileDialog::getOpenFileName(this,"选择要发送到模拟器的文件",initial,"所有文件 (*.*)",nullptr,QFileDialog::DontUseNativeDialog);
+        if(!file.isEmpty())manager.pushFileToDevice(file);
+    });
+    connect(browseShare,&QPushButton::clicked,this,[this]{
+        auto choice=QFileDialog::getExistingDirectory(this,"选择本机共享目录",sharePathEdit->text());
+        if(!choice.isEmpty()){
+            sharePathEdit->setText(QDir::toNativeSeparators(choice));
+            prefs.setValue("interop/shareDir",cleanPath(choice));prefs.sync();
+            manager.setSharedFolder(choice);
+        }
+    });
+    connect(sharePathEdit,&QLineEdit::editingFinished,this,[this]{
+        auto p=cleanPath(sharePathEdit->text());
+        if(!p.isEmpty()){
+            prefs.setValue("interop/shareDir",p);prefs.sync();
+            manager.setSharedFolder(p);
+        }
+    });
+    connect(shareSyncCheck,&QCheckBox::toggled,this,[this](bool on){
+        prefs.setValue("interop/shareSync",on);prefs.sync();
+        manager.setSharedSyncEnabled(on);
+    });
+    connect(syncShareBtn,&QPushButton::clicked,&manager,&Manager::syncSharedFolderNow);
+    connect(openShareBtn,&QPushButton::clicked,this,[this]{
+        auto dir=manager.sharedFolder();
+        if(!dir.isEmpty()){
+            QDir().mkpath(dir);
+            QDesktopServices::openUrl(QUrl::fromLocalFile(dir));
+        }
+    });
+    return page;
+}
 QWidget* MainWindow::diagnosticsPage(){
     auto page=new QWidget;
     auto v=pageLayout(page,"运行诊断","查看工具版本、加速状态和本次会话的设备事件。");
@@ -424,6 +569,21 @@ void MainWindow::log(const QString& line){
     display.replace(QDir::toNativeSeparators(QDir::homePath()),"%USERPROFILE%",Qt::CaseInsensitive);
     display.replace(QDir::homePath(),"%USERPROFILE%",Qt::CaseInsensitive);
     logs->appendPlainText(QTime::currentTime().toString("HH:mm:ss")+"   "+display.left(600));
+}
+void MainWindow::loadInteropOptions(){
+    bool clipOn=prefs.value("interop/clipSync",true).toBool();
+    clipSyncCheck->setChecked(clipOn);
+    manager.setClipboardSyncEnabled(clipOn);
+
+    QString defaultShare=QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation)+QStringLiteral("/JoeShared");
+    QString shareDir=cleanPath(prefs.value("interop/shareDir",defaultShare).toString());
+    if(shareDir.isEmpty())shareDir=cleanPath(defaultShare);
+    sharePathEdit->setText(QDir::toNativeSeparators(shareDir));
+    manager.setSharedFolder(shareDir);
+
+    bool shareOn=prefs.value("interop/shareSync",false).toBool();
+    shareSyncCheck->setChecked(shareOn);
+    manager.setSharedSyncEnabled(shareOn);
 }
 void MainWindow::loadLaunchOptions(){
     loadingLaunchOpts=true;
@@ -557,12 +717,41 @@ void MainWindow::syncUi(){
         hostRam->setStyleSheet(availGb<3.5?"color:#9D5019;font-weight:600;":"");
     }
     bool ready=manager.canInstall();
+    bool isRec=manager.recording();
     selector->setEnabled(!manager.running()&&!manager.working()&&selector->count()>0);
     if(launchGroup)launchGroup->setEnabled(!manager.running()&&!manager.working());
     launch->setEnabled(manager.canLaunch());
     stop->setEnabled(manager.canStop());
     screenshot->setEnabled(ready);
     openShots->setEnabled(!manager.lastScreenshot.isEmpty());
+    if(quickRecordBtn){
+        quickRecordBtn->setEnabled(ready||isRec);
+        quickRecordBtn->setText(isRec?QStringLiteral("停止录屏 (%1s)").arg(manager.recordingSeconds):QStringLiteral("开始录屏"));
+    }
+    if(recordBtn){
+        recordBtn->setEnabled(ready||isRec);
+        recordBtn->setText(isRec?QStringLiteral("停止录屏 (%1:%2 / 03:00)")
+                                     .arg(manager.recordingSeconds/60,2,10,QChar('0'))
+                                     .arg(manager.recordingSeconds%60,2,10,QChar('0'))
+                                :QStringLiteral("开始录屏"));
+    }
+    if(openVideosBtn)openVideosBtn->setEnabled(!manager.lastRecording.isEmpty());
+    if(recordStatus){
+        recordStatus->setText(isRec
+            ? QStringLiteral("正在录制 H.264 MP4 · 已录 %1 秒（最长 180 秒）").arg(manager.recordingSeconds)
+            : (!manager.lastRecording.isEmpty()?QStringLiteral("最近录屏：%1").arg(QFileInfo(manager.lastRecording).fileName())
+                                               :QStringLiteral("未录制 · 停止后自动拉回至本机“视频\\JoeAndroidEmulator”目录")));
+    }
+    if(pushClipBtn)pushClipBtn->setEnabled(manager.grpcReady());
+    if(clipStatus){
+        clipStatus->setText(manager.grpcReady()
+            ? QStringLiteral("gRPC 剪贴板通道已连接 · %1").arg(manager.clipboardSync()?QStringLiteral("自动双向同步中"):QStringLiteral("自动同步已暂停"))
+            : QStringLiteral("未连接 · 启动模拟器就绪后自动建立 gRPC 剪贴板通道"));
+    }
+    if(sendFileBtn)sendFileBtn->setEnabled(ready);
+    if(syncShareBtn)syncShareBtn->setEnabled(ready&&!manager.sharedFolder().isEmpty());
+    if(openShareBtn)openShareBtn->setEnabled(!manager.sharedFolder().isEmpty());
+    if(shareStatus&&!manager.lastTransfer.isEmpty())shareStatus->setText(manager.lastTransfer);
     install->setEnabled(ready);reload->setEnabled(ready);
     refresh->setEnabled(!manager.working());editGroup->setEnabled(!manager.running()&&!manager.working());
     status->setText(manager.summary);configInfo->setText(manager.summary);
@@ -665,14 +854,19 @@ void MainWindow::takeScreenshot(){
     manager.captureScreenshot(file);
 }
 void MainWindow::dragEnterEvent(QDragEnterEvent* e){
-    if(manager.canInstall()&&!singleDroppedApk(e->mimeData()).isEmpty())e->acceptProposedAction();
+    if(manager.canInstall()&&!singleDroppedFile(e->mimeData()).isEmpty())e->acceptProposedAction();
 }
 void MainWindow::dropEvent(QDropEvent* e){
-    auto file=singleDroppedApk(e->mimeData());
+    auto file=singleDroppedFile(e->mimeData());
     if(file.isEmpty()||!manager.canInstall())return;
     e->acceptProposedAction();
-    selectPage(1);
-    confirmAndInstallApk(file);
+    if(file.endsWith(QStringLiteral(".apk"),Qt::CaseInsensitive)){
+        selectPage(1);
+        confirmAndInstallApk(file);
+    }else{
+        selectPage(4);
+        manager.pushFileToDevice(file);
+    }
 }
 void MainWindow::closeEvent(QCloseEvent* e){
     if(!manager.running()&&!manager.working()){e->accept();return;}

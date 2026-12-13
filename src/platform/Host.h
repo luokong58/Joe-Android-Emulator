@@ -34,6 +34,7 @@ public:
                          const std::wstring& cwd, std::vector<wchar_t>& environment,
                          const std::wstring& logPath);
     bool owns(const Listeners&, int port) const;
+    bool ownsPort(const Listeners&, int port) const;
     bool contains(unsigned long pid) const;
     bool finished() const;
     JobStats stats() const;

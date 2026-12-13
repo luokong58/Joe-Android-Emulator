@@ -127,11 +127,13 @@ bool EngineJob::contains(DWORD pid) const {
 }
 bool EngineJob::owns(const Listeners& l,int port) const {
     if(!l.valid||port<5554||port>5584||port%2)return false;
-    for(int p:{port,port+1}){
-        auto it=l.byPort.find(p);
-        if(it==l.byPort.end()||it->second.empty())return false;
-        for(auto pid:it->second)if(!contains(pid))return false;
-    }
+    return ownsPort(l,port) && ownsPort(l,port+1);
+}
+bool EngineJob::ownsPort(const Listeners& l,int port) const {
+    if(!l.valid||port<=0||port>65535)return false;
+    auto it=l.byPort.find(port);
+    if(it==l.byPort.end()||it->second.empty())return false;
+    for(auto pid:it->second)if(!contains(pid))return false;
     return true;
 }
 bool EngineJob::finished() const {

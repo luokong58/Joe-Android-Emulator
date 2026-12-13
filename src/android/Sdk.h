@@ -91,9 +91,21 @@ QMap<QString, QString> parsePackagesWithPaths(const QString& text);
 QMap<QString, AppMetaRecord> parseAppMetaOutput(const QString& text);
 AvdProfile readAvdProfile(const Sdk& sdk, const QString& avdName);
 AvdProfile parseAvdConfigText(const QString& avdName, const QString& configText);
+struct RemoteShareFile {
+    QString name;
+    qint64 mtimeSec = 0;
+    qint64 sizeBytes = 0;
+};
 LaunchOptions normalizeLaunchOptions(const LaunchOptions& opt);
 std::vector<std::wstring> buildLaunchArguments(const std::wstring& avdName, int port,
-                                               const LaunchOptions& opt);
+                                               const LaunchOptions& opt, int grpcPort = 0);
+int pickGrpcPort(const std::vector<int>& occupied);
+QString readConsoleAuthToken();
+QString sanitizeShareFileName(const QString& name);
+QVector<RemoteShareFile> parseDeviceShareListing(const QString& text);
+QStringList screenrecordArguments(const QString& serial, const QString& remotePath,
+                                  int maxSeconds = 180);
+bool isValidMp4File(const QString& filePath);
 QString findAapt2(const QString& sdkRoot);
 AaptBadgingInfo parseAapt2Badging(const QString& text);
 QString cleanPath(const QString& text);

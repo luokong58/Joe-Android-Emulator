@@ -20,9 +20,44 @@ QString errorSummary(const QString& title,const Result& result){
     return title+" · "+userError(result);
 }
 }
-Manager::Manager(QObject* parent):QObject(parent) {
+Manager::Manager(QObject* parent):QObject(parent), grpc(this), shareWatcher(this) {
     timer.setInterval(2000);
     connect(&timer,&QTimer::timeout,this,&Manager::monitor);
+
+    recordTimer.setInterval(1000);
+    connect(&recordTimer,&QTimer::timeout,this,[this]{
+        if(recorderProc){
+            ++recordingSeconds;
+            emit changed();
+        }
+    });
+
+    sharePollTimer.setInterval(5000);
+    connect(&sharePollTimer,&QTimer::timeout,this,[this]{
+        if(shareSyncEnabled&&active&&current.canInstall()&&!shareSyncInFlight){
+            runSharedSyncStep(current.generation);
+        }
+    });
+    shareDebounceTimer.setSingleShot(true);
+    shareDebounceTimer.setInterval(800);
+    connect(&shareDebounceTimer,&QTimer::timeout,this,[this]{
+        if(shareSyncEnabled&&active&&current.canInstall()&&!shareSyncInFlight){
+            runSharedSyncStep(current.generation);
+        }
+    });
+    connect(&shareWatcher,&QFileSystemWatcher::directoryChanged,this,[this]{
+        if(shareSyncEnabled&&active&&current.canInstall())shareDebounceTimer.start();
+    });
+
+    connect(&grpc,&GrpcClient::connected,this,[this]{
+        emit journal(QStringLiteral("gRPC 控制面已连接 · 127.0.0.1:%1").arg(grpcPort));
+        if(clipSyncEnabled)startClipboardStream();
+        emit changed();
+    });
+    connect(&grpc,&GrpcClient::disconnected,this,[this](const QString&){
+        clipStreamId=0;
+        emit changed();
+    });
 }
 QString Manager::serial() const{return QString::fromStdString(current.serial);}
 void Manager::setLaunchOptions(const LaunchOptions& opt){
@@ -170,6 +205,7 @@ void Manager::start(const QString& name){
         auto ports=listeners();
         port=ports.valid?pickPort(before,ports.ports()):0;
         if(!port){current.phase=Phase::Idle;finish("没有可确认的空闲端口对。",true);return;}
+        grpcPort=ports.valid?pickGrpcPort(ports.ports()):0;
         current.start(name.toStdString(),port);
         checkOther(0);
     });
@@ -202,18 +238,20 @@ void Manager::launch(){
     if(!QDir().mkpath(logs)){current.phase=Phase::Idle;finish("无法创建引擎日志目录。",true);return;}
     engineLog=logs+"/"+QUuid::createUuid().toString(QUuid::Id128)+".log";
     auto env=paths.winEnvironment();
-    auto launchArgs=buildLaunchArguments(QString::fromStdString(current.avd).toStdWString(),port,options);
+    auto launchArgs=buildLaunchArguments(QString::fromStdString(current.avd).toStdWString(),port,options,grpcPort);
     auto rc=job.launch(QDir::toNativeSeparators(paths.emulator()).toStdWString(),
         launchArgs,
         QDir::toNativeSeparators(QFileInfo(paths.emulator()).absolutePath()).toStdWString(),
         env,QDir::toNativeSeparators(engineLog).toStdWString());
     if(rc){current.phase=Phase::Idle;finish(QStringLiteral("引擎启动失败，Windows 错误 %1。").arg(rc),true);return;}
     active=true;stopPending=false;metaDexPushed=false;metaFetching=false;
+    syncedLocalMtime.clear();syncedRemoteMtime.clear();lastSyncedClip.clear();
     elapsed.start();sessionClock.start();timer.start();
     updateMetrics();
     current.phase=Phase::Waiting;
     QStringList optTags;
     optTags<<QStringLiteral("gpu=%1").arg(options.gpuMode);
+    if(grpcPort>0)optTags<<QStringLiteral("grpc=%1").arg(grpcPort);
     if(options.memoryMb>0)optTags<<QStringLiteral("ram=%1MB").arg(options.memoryMb);
     if(options.cores>0)optTags<<QStringLiteral("cores=%1").arg(options.cores);
     if(options.coldBoot)optTags<<QStringLiteral("冷启动");
@@ -258,6 +296,17 @@ void Manager::checkExited(){
         bool present=std::any_of(list.begin(),list.end(),[this](const Device& d){return d.serial==current.serial;});
         if(present||!job.finished()){unavailable("设备记录尚未消失，无法确认退出。");return;}
         timer.stop();
+        recordTimer.stop();
+        sharePollTimer.stop();
+        shareDebounceTimer.stop();
+        stopClipboardStream();
+        grpc.disconnectFromEmulator();
+        if(recorderProc){
+            recorderProc->kill();
+            recorderProc->deleteLater();
+            recorderProc=nullptr;
+        }
+        recordStopping=false;recordingSeconds=0;shareSyncInFlight=false;grpcPort=0;
         bool requested=stopPending;
         bool booted=!current.transport.empty();
         active=false;stopPending=false;metaDexPushed=false;metaFetching=false;
@@ -299,6 +348,8 @@ void Manager::checkBoot(){
             if(!owns()){unavailable("进程归属已变化。");return;}
             bool first=current.phase!=Phase::Ready;
             current.phase=Phase::Ready;
+            ensureGrpcConnected();
+            if(shareSyncEnabled&&!sharePollTimer.isActive())sharePollTimer.start();
             if(first) {emit journal("Android 启动完成，包管理器可用。");readApps();}
             else {busy=false;finishPoll();emit changed();}
         });
@@ -598,6 +649,15 @@ void Manager::captureScreenshot(const QString& savePath){
 void Manager::stop(){
     if(!canStop())return;
     if(afterPoll([this]{stop();}))return;
+    if(recorderProc){
+        recorderProc->kill();
+        recorderProc->deleteLater();
+        recorderProc=nullptr;
+    }
+    recordTimer.stop();recordStopping=false;recordingSeconds=0;
+    sharePollTimer.stop();shareDebounceTimer.stop();shareSyncInFlight=false;
+    stopClipboardStream();
+    grpc.disconnectFromEmulator();
     setBusy(Phase::Stopping,"正在核验受管实例…");
     identify([this]{
         stopPending=true;elapsed.restart();
@@ -607,5 +667,341 @@ void Manager::stop(){
             else unavailable("控制台请求已发送。");
         },10000);
     },true);
+}
+void Manager::ensureGrpcConnected(){
+    if(!active||grpcPort<=0||grpc.isConnected())return;
+    if(!job.ownsPort(listeners(),grpcPort))return;
+    grpc.connectToEmulator(grpcPort,readConsoleAuthToken());
+}
+void Manager::setClipboardSyncEnabled(bool enabled){
+    clipSyncEnabled=enabled;
+    if(enabled){
+        if(grpcReady())startClipboardStream();
+    }else{
+        stopClipboardStream();
+    }
+    emit changed();
+}
+void Manager::startClipboardStream(){
+    if(!grpcReady()||clipStreamId!=0)return;
+    clipStreamId=grpc.call(QStringLiteral("streamClipboard"),{},
+        [this](const QByteArray& msg){
+            if(!clipSyncEnabled)return;
+            auto text=decodeClipData(msg);
+            if(text.isEmpty()||text==lastSyncedClip)return;
+            lastSyncedClip=text;
+            emit guestClipboardReceived(text);
+        },
+        [this](bool,const QString&){
+            clipStreamId=0;
+        });
+}
+void Manager::stopClipboardStream(){
+    if(clipStreamId!=0){
+        grpc.cancelStream(clipStreamId);
+        clipStreamId=0;
+    }
+}
+void Manager::pushClipboardText(const QString& text, bool force){
+    if(!grpcReady()||(!clipSyncEnabled&&!force)||text.isEmpty())return;
+    if(!force&&text==lastSyncedClip)return;
+    lastSyncedClip=text;
+    grpc.call(QStringLiteral("setClipboard"),encodeClipData(text),{},
+              [this,force](bool ok,const QString& err){
+                  if(force){
+                      lastTransfer=ok?QStringLiteral("已发送剪贴板内容到模拟器。")
+                                     :QStringLiteral("发送剪贴板失败：%1").arg(err);
+                      emit journal(lastTransfer);
+                      emit changed();
+                  }
+              });
+}
+void Manager::pushFileToDevice(const QString& localFilePath){
+    if(!canInstall())return;
+    if(afterPoll([this,localFilePath]{pushFileToDevice(localFilePath);}))return;
+    QFileInfo fi(localFilePath);
+    if(!fi.isAbsolute()||!fi.isFile()||!fi.isReadable()){
+        lastTransfer="请选择可读取的本地文件。";finish(lastTransfer,true);return;
+    }
+    if(fi.size()>256LL*1024*1024){
+        lastTransfer="单文件快传上限为 256 MB。";finish(lastTransfer,true);return;
+    }
+    auto cleanName=sanitizeShareFileName(fi.fileName());
+    if(cleanName.isEmpty()){
+        lastTransfer="文件名包含非法字符，已拒绝传输。";finish(lastTransfer,true);return;
+    }
+    setBusy(Phase::Ready,QStringLiteral("正在发送文件 %1…").arg(cleanName));
+    identify([this,localFilePath,cleanName]{
+        target({"shell","mkdir","-p","/sdcard/Download/JoeShared"},[this,localFilePath,cleanName](Result mk){
+            if(!mk.ok()){lastTransfer=errorSummary("无法创建设备共享目录",mk);finish(lastTransfer,true);return;}
+            const QString remote=QStringLiteral("/sdcard/Download/JoeShared/")+cleanName;
+            target({"push",QDir::toNativeSeparators(localFilePath),remote},[this,remote,cleanName](Result pr){
+                if(!owns()){unavailable("文件传输结束时无法确认目标归属。");return;}
+                if(!pr.ok()){lastTransfer=errorSummary("文件传输失败",pr);finish(lastTransfer,true);return;}
+                // Trigger MediaScanner so Gallery/Files sees transferred media immediately
+                target({"shell","am","broadcast","-a","android.intent.action.MEDIA_SCANNER_SCAN_FILE",
+                        "-d",QStringLiteral("file://")+remote},[this,cleanName](Result){
+                    lastTransfer=QStringLiteral("已发送至设备 /sdcard/Download/JoeShared/%1").arg(cleanName);
+                    finish(lastTransfer);
+                },8000);
+            },60000);
+        },8000);
+    },true);
+}
+void Manager::setSharedFolder(const QString& dirPath){
+    auto clean=cleanPath(dirPath);
+    if(clean==shareDirPath)return;
+    if(!shareWatcher.directories().isEmpty())shareWatcher.removePaths(shareWatcher.directories());
+    shareDirPath=clean;
+    syncedLocalMtime.clear();syncedRemoteMtime.clear();
+    if(!shareDirPath.isEmpty()){
+        QDir().mkpath(shareDirPath);
+        if(QFileInfo(shareDirPath).isDir())shareWatcher.addPath(shareDirPath);
+    }
+    emit changed();
+}
+void Manager::setSharedSyncEnabled(bool enabled){
+    shareSyncEnabled=enabled;
+    if(shareSyncEnabled){
+        if(!shareDirPath.isEmpty()){
+            QDir().mkpath(shareDirPath);
+            if(!shareWatcher.directories().contains(shareDirPath)&&QFileInfo(shareDirPath).isDir())
+                shareWatcher.addPath(shareDirPath);
+        }
+        if(active&&current.canInstall()){
+            sharePollTimer.start();
+            syncSharedFolderNow();
+        }
+    }else{
+        sharePollTimer.stop();
+        shareDebounceTimer.stop();
+    }
+    emit changed();
+}
+void Manager::syncSharedFolderNow(){
+    if(!canInstall()||shareSyncInFlight)return;
+    if(shareDirPath.isEmpty()){
+        lastTransfer="请先选择本地共享目录。";emit changed();return;
+    }
+    QDir().mkpath(shareDirPath);
+    if(!QFileInfo(shareDirPath).isDir()){
+        lastTransfer="本地共享目录不可用。";emit changed();return;
+    }
+    runSharedSyncStep(current.generation);
+}
+void Manager::runSharedSyncStep(unsigned long long gen){
+    if(shareSyncInFlight||!active||gen!=current.generation||!owns()||shareDirPath.isEmpty())return;
+    shareSyncInFlight=true;
+    target({"shell","mkdir -p /sdcard/Download/JoeShared && stat -c \"%Y|%s|%n\" /sdcard/Download/JoeShared/* 2>/dev/null || true"},
+           [this,gen](Result r){
+               if(!active||gen!=current.generation||!owns()){shareSyncInFlight=false;return;}
+               auto remoteFiles=parseDeviceShareListing(r.out);
+               QMap<QString,RemoteShareFile> remoteMap;
+               for(const auto& rf:remoteFiles)remoteMap.insert(rf.name,rf);
+
+               QDir localDir(shareDirPath);
+               auto localEntries=localDir.entryInfoList(QDir::Files|QDir::NoDotAndDotDot|QDir::Readable);
+               QStringList toPush;
+               QVector<RemoteShareFile> toPull;
+               QSet<QString> localNames;
+
+               for(const auto& fi:localEntries){
+                   auto name=sanitizeShareFileName(fi.fileName());
+                   if(name.isEmpty()||name.startsWith('.')||name.endsWith(".tmp",Qt::CaseInsensitive)||
+                      name.endsWith(".part",Qt::CaseInsensitive)||fi.size()>256LL*1024*1024)continue;
+                   localNames.insert(name);
+                   qint64 lm=fi.lastModified().toSecsSinceEpoch();
+                   bool localChanged=(!syncedLocalMtime.contains(name)||syncedLocalMtime.value(name)!=lm);
+                   if(!remoteMap.contains(name)){
+                       // New local file (or not yet on device) -> push to device
+                       if(localChanged)toPush.append(name);
+                   }else{
+                       auto rf=remoteMap.value(name);
+                       bool remoteChanged=(!syncedRemoteMtime.contains(name)||syncedRemoteMtime.value(name)!=rf.mtimeSec);
+                       if(localChanged&&!remoteChanged){
+                           toPush.append(name);
+                       }else if(remoteChanged&&!localChanged){
+                           toPull.append(rf);
+                       }else if(localChanged&&remoteChanged&&rf.sizeBytes!=fi.size()){
+                           // Modified on both sides -> preserve remote as conflict copy
+                           toPull.append(rf);
+                       }else{
+                           syncedLocalMtime.insert(name,lm);
+                           syncedRemoteMtime.insert(name,rf.mtimeSec);
+                       }
+                   }
+               }
+               for(const auto& rf:remoteFiles){
+                   if(!localNames.contains(rf.name)&&rf.sizeBytes<=256LL*1024*1024){
+                       bool remoteChanged=(!syncedRemoteMtime.contains(rf.name)||syncedRemoteMtime.value(rf.name)!=rf.mtimeSec);
+                       if(remoteChanged)toPull.append(rf);
+                   }
+               }
+
+               pushSharedQueue(std::move(toPush),gen,[this,toPull=std::move(toPull),gen]() mutable {
+                   pullSharedQueue(std::move(toPull),gen);
+               });
+           },12000);
+}
+void Manager::pushSharedQueue(QStringList files, unsigned long long gen, std::function<void()> done){
+    if(!active||gen!=current.generation||!owns()){shareSyncInFlight=false;return;}
+    if(files.isEmpty()){done();return;}
+    const QString name=files.takeFirst();
+    const QString localPath=shareDirPath+QStringLiteral("/")+name;
+    const QString remotePath=QStringLiteral("/sdcard/Download/JoeShared/")+name;
+    QFileInfo fi(localPath);
+    const qint64 lm=fi.lastModified().toSecsSinceEpoch();
+    target({"push",QDir::toNativeSeparators(localPath),remotePath},
+           [this,name,lm,remotePath,files=std::move(files),gen,done=std::move(done)](Result r) mutable {
+               if(!active||gen!=current.generation||!owns()){shareSyncInFlight=false;return;}
+               if(r.ok()){
+                   syncedLocalMtime.insert(name,lm);
+                   target({"shell","stat -c \"%Y\" \""+remotePath+"\" 2>/dev/null || true"},
+                          [this,name,remotePath,files=std::move(files),gen,done=std::move(done)](Result sr) mutable {
+                              if(sr.ok()){
+                                  bool okM=false;
+                                  qint64 rm=sr.out.trimmed().toLongLong(&okM);
+                                  if(okM)syncedRemoteMtime.insert(name,rm);
+                              }
+                              target({"shell","am","broadcast","-a","android.intent.action.MEDIA_SCANNER_SCAN_FILE",
+                                      "-d",QStringLiteral("file://")+remotePath},
+                                     [this,name,files=std::move(files),gen,done=std::move(done)](Result) mutable {
+                                         lastTransfer=QStringLiteral("共享目录已同步到设备：%1").arg(name);
+                                         emit journal(lastTransfer);
+                                         emit changed();
+                                         pushSharedQueue(std::move(files),gen,std::move(done));
+                                     },6000);
+                          },6000);
+               }else{
+                   pushSharedQueue(std::move(files),gen,std::move(done));
+               }
+           },60000);
+}
+void Manager::pullSharedQueue(QVector<RemoteShareFile> files, unsigned long long gen){
+    if(!active||gen!=current.generation||!owns()||files.isEmpty()){
+        shareSyncInFlight=false;
+        return;
+    }
+    const auto rf=files.takeFirst();
+    const QString remotePath=QStringLiteral("/sdcard/Download/JoeShared/")+rf.name;
+    QString destPath=shareDirPath+QStringLiteral("/")+rf.name;
+    QFileInfo existing(destPath);
+    if(existing.exists()){
+        qint64 lm=existing.lastModified().toSecsSinceEpoch();
+        bool localChanged=(!syncedLocalMtime.contains(rf.name)||syncedLocalMtime.value(rf.name)!=lm);
+        if(localChanged&&existing.size()!=rf.sizeBytes){
+            // Conflict copy so we never silently overwrite user edits on Windows!
+            QFileInfo base(rf.name);
+            QString ext=base.completeSuffix();
+            QString stem=base.baseName();
+            QString conflictName=stem+QStringLiteral("_android_")+QDateTime::currentDateTime().toString("HHmmss")
+                                 +(ext.isEmpty()?QString{}:QStringLiteral(".")+ext);
+            destPath=shareDirPath+QStringLiteral("/")+conflictName;
+        }
+    }
+    target({"pull",remotePath,QDir::toNativeSeparators(destPath)},
+           [this,rf,destPath,files=std::move(files),gen](Result r) mutable {
+               if(!active||gen!=current.generation||!owns()){shareSyncInFlight=false;return;}
+               if(r.ok()){
+                   QFileInfo pulled(destPath);
+                   if(pulled.fileName()==rf.name){
+                       syncedLocalMtime.insert(rf.name,pulled.lastModified().toSecsSinceEpoch());
+                   }
+                   syncedRemoteMtime.insert(rf.name,rf.mtimeSec);
+                   lastTransfer=QStringLiteral("共享目录已同步到本机：%1").arg(pulled.fileName());
+                   emit journal(lastTransfer);
+                   emit changed();
+               }
+               pullSharedQueue(std::move(files),gen);
+           },60000);
+}
+void Manager::startRecording(const QString& targetLocalMp4){
+    if(!canInstall()||recorderProc||recordStopping)return;
+    if(afterPoll([this,targetLocalMp4]{startRecording(targetLocalMp4);}))return;
+    QString outPath=targetLocalMp4;
+    if(outPath.isEmpty()){
+        auto dir=QStandardPaths::writableLocation(QStandardPaths::MoviesLocation);
+        if(dir.isEmpty())dir=QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+        outPath=dir+QStringLiteral("/JoeAndroidEmulator/Joe_")+QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss")+QStringLiteral(".mp4");
+    }
+    QFileInfo fi(outPath);
+    if(!fi.isAbsolute()||fi.suffix().compare("mp4",Qt::CaseInsensitive)!=0||!QDir().mkpath(fi.absolutePath())){
+        finish("无法创建 MP4 录屏保存目录。",true);return;
+    }
+    setBusy(Phase::Ready,"正在启动 MP4 录屏…");
+    identify([this,outPath]{
+        auto ts=QDateTime::currentDateTime().toString("yyyyMMddHHmmss");
+        recordRemotePath=QStringLiteral("/sdcard/Movies/Joe_rec_")+ts+QStringLiteral(".mp4");
+        recordLocalPath=outPath;
+        recordStopping=false;
+        recordingSeconds=0;
+
+        auto* p=new QProcess(this);
+        p->setProcessEnvironment(paths.environment());
+        p->setWorkingDirectory(QFileInfo(paths.adb()).absolutePath());
+        p->setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments* argsWin){
+            argsWin->flags|=0x08000000;
+        });
+        recorderProc=p;
+        connect(p,&QProcess::finished,this,[this,p](int,QProcess::ExitStatus){
+            if(recorderProc==p)recorderProc=nullptr;
+            p->deleteLater();
+            recordTimer.stop();
+            finalizeRecording();
+        });
+        connect(p,&QProcess::errorOccurred,this,[this,p](QProcess::ProcessError e){
+            if(e==QProcess::FailedToStart){
+                if(recorderProc==p)recorderProc=nullptr;
+                p->deleteLater();
+                recordTimer.stop();recordStopping=false;recordingSeconds=0;
+                finish("无法启动设备录屏进程。",true);
+            }
+        });
+        p->start(paths.adb(),screenrecordArguments(serial(),recordRemotePath,180),QIODevice::ReadOnly);
+        recordTimer.start();
+        finish("正在录制 MP4 画面（最长 180 秒）…");
+    },true);
+}
+void Manager::stopRecording(){
+    if(!recorderProc||recordStopping)return;
+    recordStopping=true;
+    emit journal("正在安全停止 MP4 录屏并封装文件…");
+    emit changed();
+    // Send SIGINT (-2) so Android screenrecord flushes moov atom properly
+    target({"shell","pkill -2 screenrecord || killall -2 screenrecord || true"},[this](Result){
+        QTimer::singleShot(4000,this,[this]{
+            if(recorderProc){
+                recorderProc->kill();
+            }
+        });
+    },6000);
+}
+void Manager::finalizeRecording(){
+    if(!active||!owns()||recordRemotePath.isEmpty()||recordLocalPath.isEmpty()){
+        recordStopping=false;recordingSeconds=0;emit changed();return;
+    }
+    const QString remote=recordRemotePath;
+    const QString local=recordLocalPath;
+    recordRemotePath.clear();recordLocalPath.clear();
+    // Brief delay to ensure Android finishes flushing the MP4 trailer before adb pull
+    QTimer::singleShot(500,this,[this,remote,local]{
+        if(!active||!owns()){recordStopping=false;recordingSeconds=0;emit changed();return;}
+        target({"pull",remote,QDir::toNativeSeparators(local)},[this,remote,local](Result pr){
+            target({"shell","rm","-f",remote},[this,pr,local](Result){
+                recordStopping=false;recordingSeconds=0;
+                if(pr.ok()&&isValidMp4File(local)){
+                    lastRecording=QDir::toNativeSeparators(local);
+                    emit recordingSaved(lastRecording);
+                    QFileInfo fi(local);
+                    finish(QStringLiteral("MP4 录屏已保存：%1（%2 KB）")
+                               .arg(fi.fileName())
+                               .arg(std::max<qint64>(1,fi.size()/1024)));
+                }else{
+                    QFile::remove(local);
+                    finish(QStringLiteral("MP4 录屏保存失败 · %1").arg(pr.ok()?QStringLiteral("未生成有效 MP4 文件。"):userError(pr)),true);
+                }
+            },8000);
+        },60000);
+    });
 }
 }

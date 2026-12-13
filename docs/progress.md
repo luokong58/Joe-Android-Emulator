@@ -82,3 +82,13 @@ Qt Widgets 主窗口与四个页面已接入。Windows 原生窗口中文显示�
   - 搜索（按应用名 `Clash` 与按包名 `kr328` 均命中）、网格/列表视图切换、点击启动 `Clash for Android`、安装 `dev.joe.emulator.deskthree` 后桌面自动刷新出现、卸载后自动移除均验证通过。
   - 软件渲染回退启动（`gpu=swiftshader_indirect`, `-no-snapshot-load`）：`21.30s` 就绪，引擎日志确认 `vulkan_mode_selected:swiftshader gles_mode_selected:swiftshader` 与 `Google SwiftShader`。
   - 终验不变量：`Joe_API_35.avd\config.ini` SHA-256 全程零变化（`EB70C19157EB7181B95A3D0A6C50FEA1C0E1195E566A313744C317782CCD1044`）；停机 `21.19s` 确认退出，残留进程 `0`，5554/5555 监听 `0`，ADB PID `17148` 不变，VBS 维持为 `2`，主窗口退出码 `0`。
+
+## 2026-12-13 · M10 · V1.3.0 宿主机互通与自研零依赖 gRPC 底座发布及真机验收通过
+
+- 架构突破：在零新增第三方重型依赖（无需编译 3 GB C++ gRPC/Abseil）下，基于 `Qt6::Network` `QTcpSocket` 与纯 C++17 实现了自研 HTTP/2 (`h2c`) gRPC 客户端（`src/android/GrpcClient.{h,cpp}`）与 Protobuf 线协议编解码器（`src/android/ProtoWire.{h,cpp}`），直连 `emulator.exe -grpc <port> -grpc-use-token`（并经 Windows Job Object 校验端口归属），为 V1.3 剪贴板、V1.4 定位与 V2.0 统一画面提供统一控制底座。
+- 新增能力：
+  - **双向剪贴板**：接入官方 `setClipboard` / `streamClipboard` RPC，支持防回环自动双向同步与一键发送。
+  - **文件快传与可控双向同步共享目录**：支持主窗口拖入非 `.apk` 文件直传 `/sdcard/Download/JoeShared` 并触发媒体库刷新；支持宿主机共享目录 `QFileSystemWatcher` 监听 + 差量双向同步与冲突副本保留。
+  - **原生 H.264 MP4 录屏**：通过 `adb shell screenrecord` + 退出前 `SIGINT` 安全封装 `moov` 原子并自动拉回本地，同步清理设备端临时文件。
+- 构建与验证：Release x64 零警告通过，CTest 5/5 通过（`1.30s`）；打包产物 `outputs\Joe-Android-Emulator-1.3.0-win-x64.zip`（SHA-256：`A69DA08AECFC0F012FEA352644C8CEDFA8B552DD4FEFB4F5322A9B9292E8BAC9`）。
+- 真机 GUI 验收（`Joe_API_35`）：gRPC 通道自动连通；宿主机剪贴板推送成功；双向共享目录验证宿主机→设备与设备→宿主机内容一致；原生 MP4 录屏保存 `Joe_20261213-101551.mp4`（`432,502 bytes`，校验含完整 `ftyp` 与 `moov` 原子，设备端临时文件已清理）；停机 `22.26s` 确认退出，5554/5555/8554 端口全释放，残留进程 `0`，VBS 维持为 `2`。
