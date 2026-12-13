@@ -10,6 +10,7 @@
 #include <QStandardPaths>
 #include <QUuid>
 #include <algorithm>
+#include <cmath>
 
 namespace joe {
 namespace {
@@ -48,6 +49,9 @@ Manager::Manager(QObject* parent):QObject(parent), grpc(this), shareWatcher(this
     connect(&shareWatcher,&QFileSystemWatcher::directoryChanged,this,[this]{
         if(shareSyncEnabled&&active&&current.canInstall())shareDebounceTimer.start();
     });
+
+    routeTimer.setInterval(1000);
+    connect(&routeTimer,&QTimer::timeout,this,&Manager::stepRoutePlayback);
 
     connect(&grpc,&GrpcClient::connected,this,[this]{
         emit journal(QStringLiteral("gRPC 控制面已连接 · 127.0.0.1:%1").arg(grpcPort));
@@ -299,6 +303,8 @@ void Manager::checkExited(){
         recordTimer.stop();
         sharePollTimer.stop();
         shareDebounceTimer.stop();
+        routeTimer.stop();
+        routeActive=false;routePausedFlag=false;routeDistM=0.0;
         stopClipboardStream();
         grpc.disconnectFromEmulator();
         if(recorderProc){
@@ -656,6 +662,7 @@ void Manager::stop(){
     }
     recordTimer.stop();recordStopping=false;recordingSeconds=0;
     sharePollTimer.stop();shareDebounceTimer.stop();shareSyncInFlight=false;
+    routeTimer.stop();routeActive=false;routePausedFlag=false;routeDistM=0.0;
     stopClipboardStream();
     grpc.disconnectFromEmulator();
     setBusy(Phase::Stopping,"正在核验受管实例…");
@@ -1003,5 +1010,152 @@ void Manager::finalizeRecording(){
             },8000);
         },60000);
     });
+}
+int Manager::routeProgressPercent() const {
+    if(!routeActive||routeTotalM<=1e-3)return 0;
+    return std::clamp(static_cast<int>(std::round(routeDistM*100.0/routeTotalM)),0,100);
+}
+void Manager::injectGps(const GeoPoint& pt, double speedMps, double bearingDeg, bool announce){
+    if(!active||!current.canInstall()||!isValidCoord(pt.lat,pt.lon))return;
+    activeLocation=pt;
+    emit locationUpdated(pt.lat,pt.lon);
+    auto sendViaAdb=[this,pt,announce]{
+        if(!active||!current.canInstall())return;
+        target({"emu","geo","fix",
+                QString::number(pt.lon,'f',6),
+                QString::number(pt.lat,'f',6),
+                QString::number(pt.alt,'f',1)},
+               [this,pt,announce](Result r){
+                   if(announce){
+                       lastLocationStatus=(r.ok()&&!r.out.startsWith("KO"))
+                           ? QStringLiteral("已通过控制台设置定位：%1, %2（海拔 %3 m）")
+                                 .arg(pt.lat,0,'f',5).arg(pt.lon,0,'f',5).arg(pt.alt,0,'f',1)
+                           : QStringLiteral("设置定位失败 · %1").arg(userError(r));
+                       emit journal(lastLocationStatus);
+                       emit changed();
+                   }
+               },6000);
+    };
+    if(grpcReady()){
+        GpsFix fix;
+        fix.passiveUpdate=false;
+        fix.latitude=pt.lat;
+        fix.longitude=pt.lon;
+        fix.speed=std::max(0.0,speedMps);
+        fix.bearing=bearingDeg;
+        fix.altitude=pt.alt;
+        fix.satellites=8;
+        grpc.call(QStringLiteral("setGps"),encodeGpsState(fix),{},
+                  [this,pt,announce,sendViaAdb](bool ok,const QString&){
+                      if(ok){
+                          if(announce){
+                              lastLocationStatus=QStringLiteral("已通过 gRPC 设置静止定位：%1, %2（海拔 %3 m）")
+                                                     .arg(pt.lat,0,'f',5).arg(pt.lon,0,'f',5).arg(pt.alt,0,'f',1);
+                              emit journal(lastLocationStatus);
+                              emit changed();
+                          }
+                      }else{
+                          sendViaAdb();
+                      }
+                  });
+    }else{
+        sendViaAdb();
+    }
+}
+void Manager::setStaticLocation(double lat, double lon, double alt){
+    if(!canInstall())return;
+    if(!isValidCoord(lat,lon)){
+        lastLocationStatus=QStringLiteral("无效经纬度：纬度需在 [-90, 90]，经度需在 [-180, 180]。");
+        emit journal(lastLocationStatus);
+        emit changed();
+        return;
+    }
+    if(routeActive){
+        routeTimer.stop();
+        routeActive=false;
+        routePausedFlag=false;
+    }
+    injectGps({lat,lon,alt},0.0,0.0,true);
+}
+void Manager::startRoutePlayback(const QVector<GeoPoint>& route, double speedMps, bool loop){
+    if(!canInstall())return;
+    if(route.size()<2){
+        lastLocationStatus=QStringLiteral("动态路线至少需要 2 个有效轨迹点。");
+        emit changed();
+        return;
+    }
+    activeRoute=route;
+    routeTotalM=routeTotalMeters(activeRoute);
+    routeDistM=0.0;
+    routeSpeedMps=std::clamp(speedMps,0.5,200.0);
+    routeLoopFlag=loop;
+    routeActive=true;
+    routePausedFlag=false;
+    auto s=sampleRouteAtDistance(activeRoute,0.0);
+    lastLocationStatus=QStringLiteral("路线模拟已启动 · 总长 %1 m · 速度 %2 m/s")
+                           .arg(routeTotalM,0,'f',0).arg(routeSpeedMps,0,'f',1);
+    emit journal(lastLocationStatus);
+    injectGps(s.point,routeSpeedMps,s.bearingDeg,false);
+    routeTimer.start();
+    emit changed();
+}
+void Manager::pauseRoutePlayback(){
+    if(!routeActive||routePausedFlag)return;
+    routePausedFlag=true;
+    routeTimer.stop();
+    lastLocationStatus=QStringLiteral("路线模拟已暂停（进度 %1%）。").arg(routeProgressPercent());
+    emit journal(lastLocationStatus);
+    emit changed();
+}
+void Manager::resumeRoutePlayback(){
+    if(!routeActive||!routePausedFlag||!active||!current.canInstall())return;
+    routePausedFlag=false;
+    routeTimer.start();
+    lastLocationStatus=QStringLiteral("路线模拟继续运行（进度 %1%）。").arg(routeProgressPercent());
+    emit journal(lastLocationStatus);
+    emit changed();
+}
+void Manager::stopRoutePlayback(){
+    if(!routeActive)return;
+    routeTimer.stop();
+    routeActive=false;
+    routePausedFlag=false;
+    routeDistM=0.0;
+    lastLocationStatus=QStringLiteral("已停止动态路线模拟。");
+    emit journal(lastLocationStatus);
+    emit changed();
+}
+void Manager::stepRoutePlayback(){
+    if(!routeActive||routePausedFlag)return;
+    if(!active||!current.canInstall()){
+        stopRoutePlayback();
+        return;
+    }
+    routeDistM+=routeSpeedMps;
+    auto s=sampleRouteAtDistance(activeRoute,routeDistM);
+    injectGps(s.point,routeSpeedMps,s.bearingDeg,false);
+    if(s.finished){
+        if(routeLoopFlag&&routeTotalM>1.0){
+            routeDistM=0.0;
+            lastLocationStatus=QStringLiteral("路线循环播放中 · %1, %2")
+                                   .arg(s.point.lat,0,'f',5).arg(s.point.lon,0,'f',5);
+            emit changed();
+        }else{
+            routeTimer.stop();
+            routeActive=false;
+            routePausedFlag=false;
+            lastLocationStatus=QStringLiteral("路线模拟已完成 · 终点 %1, %2")
+                                   .arg(s.point.lat,0,'f',5).arg(s.point.lon,0,'f',5);
+            emit journal(lastLocationStatus);
+            emit changed();
+        }
+    }else{
+        lastLocationStatus=QStringLiteral("路线模拟中（%1%）· %2, %3 · %4 m/s")
+                               .arg(routeProgressPercent())
+                               .arg(s.point.lat,0,'f',5)
+                               .arg(s.point.lon,0,'f',5)
+                               .arg(routeSpeedMps,0,'f',1);
+        emit changed();
+    }
 }
 }

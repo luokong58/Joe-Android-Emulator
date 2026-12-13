@@ -1,5 +1,6 @@
 #pragma once
 #include "application/Manager.h"
+#include "ui/MapWidget.h"
 #include <QCheckBox>
 #include <QMainWindow>
 #include <QSettings>
@@ -29,14 +30,18 @@ private:
     QMap<int,QPushButton*> nav;
     QLabel *badge{},*status{},*runtimeInfo{},*connected{},*avdSpecs{},*hostRam{};
     QLabel *appStatus{},*checks{},*configInfo{},*count{},*sideStatus{};
-    QLabel *clipStatus{},*recordStatus{},*shareStatus{};
+    QLabel *clipStatus{},*recordStatus{},*shareStatus{},*gpsStatus{},*routeInfo{};
     QPlainTextEdit* logs{};
-    QComboBox *selector{},*gpuCombo{},*ramCombo{},*cpuCombo{};
-    QCheckBox *coldBootCheck{},*noAudioCheck{},*clipSyncCheck{},*shareSyncCheck{};
+    QComboBox *selector{},*gpuCombo{},*ramCombo{},*cpuCombo{},*cityCombo{},*routeSpeedCombo{};
+    QCheckBox *coldBootCheck{},*noAudioCheck{},*clipSyncCheck{},*shareSyncCheck{},*gcj02Check{},*routeLoopCheck{};
     QPushButton *launch{},*stop{},*screenshot{},*openShots{},*quickRecordBtn{},*refresh{};
     QPushButton *install{},*viewToggle{},*launchAppBtn{},*appDetailBtn{},*uninstallAppBtn{},*reload{},*save{},*logButton{};
     QPushButton *pushClipBtn{},*recordBtn{},*openVideosBtn{},*sendFileBtn{},*syncShareBtn{},*openShareBtn{};
-    QLineEdit *path{},*avdDir{},*filter{},*sharePathEdit{};
+    QPushButton *applyGpsBtn{},*importRouteBtn{},*playRouteBtn{},*stopRouteBtn{};
+    QLineEdit *path{},*avdDir{},*filter{},*sharePathEdit{},*latEdit{},*lonEdit{},*altEdit{};
+    MapWidget* mapWidget{};
+    QVector<GeoPoint> loadedRoute;
+    QString loadedRouteName;
     QListWidget* packageList{};
     QWidget *editGroup{},*launchGroup{};
     bool exitRequested=false,persist=false,gridView=true,loadingLaunchOpts=false,ignoreHostClip=false;
@@ -44,8 +49,10 @@ private:
     QWidget* devicePage();
     QWidget* appsPage();
     QWidget* interopPage();
+    QWidget* locationPage();
     QWidget* diagnosticsPage();
     QWidget* settingsPage();
+    void loadRouteFromFile(const QString& filePath);
     void selectPage(int);
     void syncUi();
     void syncAvdSpecs();

@@ -1,5 +1,6 @@
 #pragma once
 #include "android/GrpcClient.h"
+#include "android/LocationRoute.h"
 #include "android/ProtoWire.h"
 #include "android/Sdk.h"
 #include "domain/Session.h"
@@ -26,11 +27,15 @@ public:
     bool clipboardSync() const {return clipSyncEnabled;}
     bool sharedSync() const {return shareSyncEnabled;}
     QString sharedFolder() const {return shareDirPath;}
+    bool routePlaying() const {return routeActive;}
+    bool routePaused() const {return routePausedFlag;}
+    int routeProgressPercent() const;
+    GeoPoint currentLocation() const {return activeLocation;}
     GrpcClient& grpcClient() {return grpc;}
     bool canLaunch() const;
     bool canStop() const;
     bool canInstall() const;
-    QString summary, engineVersion, adbVersion, acceleration, lastError, engineLog, lastInstall, lastScreenshot, lastRecording, lastTransfer;
+    QString summary, engineVersion, adbVersion, acceleration, lastError, engineLog, lastInstall, lastScreenshot, lastRecording, lastTransfer, lastLocationStatus;
     QStringList avds, apps, attached;
     QVector<AppEntry> appEntries;
     qint64 uptimeSeconds = 0;
@@ -52,6 +57,11 @@ public:
     void syncSharedFolderNow();
     void startRecording(const QString& targetLocalMp4 = {});
     void stopRecording();
+    void setStaticLocation(double lat, double lon, double alt = 0.0);
+    void startRoutePlayback(const QVector<GeoPoint>& route, double speedMps, bool loop);
+    void pauseRoutePlayback();
+    void resumeRoutePlayback();
+    void stopRoutePlayback();
     void refreshApps();
     void inspect();
 signals:
@@ -62,6 +72,7 @@ signals:
     void screenshotSaved(QString path);
     void recordingSaved(QString path);
     void guestClipboardReceived(QString text);
+    void locationUpdated(double lat, double lon);
 private:
     using Callback=Runner::Callback;
     using Next=std::function<void()>;
@@ -72,7 +83,16 @@ private:
     QTimer recordTimer;
     QTimer sharePollTimer;
     QTimer shareDebounceTimer;
+    QTimer routeTimer;
     QFileSystemWatcher shareWatcher;
+    QVector<GeoPoint> activeRoute;
+    GeoPoint activeLocation{31.2304, 121.4737, 0.0};
+    double routeTotalM = 0.0;
+    double routeDistM = 0.0;
+    double routeSpeedMps = 5.0;
+    bool routeActive = false;
+    bool routePausedFlag = false;
+    bool routeLoopFlag = false;
     QProcess* recorderProc = nullptr;
     QString recordRemotePath, recordLocalPath;
     bool recordStopping = false;
@@ -103,6 +123,8 @@ private:
     void ensureGrpcConnected();
     void startClipboardStream();
     void stopClipboardStream();
+    void injectGps(const GeoPoint& pt, double speedMps, double bearingDeg, bool announce);
+    void stepRoutePlayback();
     void finalizeRecording();
     void runSharedSyncStep(unsigned long long gen);
     void pushSharedQueue(QStringList files, unsigned long long gen, std::function<void()> done);

@@ -3,7 +3,7 @@ if(NOT DEFINED Qt6_DIR AND EXISTS "${PROJECT_SOURCE_DIR}/.deps/Qt/lib/cmake/Qt6"
 endif()
 find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui Widgets Network)
 qt_standard_project_setup()
-add_library(joe_android android/Sdk.cpp android/ProtoWire.cpp android/GrpcClient.cpp android/GrpcClient.h)
+add_library(joe_android android/Sdk.cpp android/ProtoWire.cpp android/GrpcClient.cpp android/GrpcClient.h android/LocationRoute.cpp)
 target_include_directories(joe_android PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(joe_android PUBLIC Qt6::Core Qt6::Network)
 qt_add_resources(joe_android "joe_appmeta_res"
@@ -13,7 +13,7 @@ qt_add_resources(joe_android "joe_appmeta_res"
 )
 add_library(joe_application application/Manager.cpp application/Manager.h)
 target_link_libraries(joe_application PUBLIC joe_android joe_host joe_domain)
-add_library(joe_ui ui/MainWindow.h ui/MainWindow.cpp)
+add_library(joe_ui ui/MainWindow.h ui/MainWindow.cpp ui/MapWidget.h ui/MapWidget.cpp)
 target_link_libraries(joe_ui PUBLIC joe_application Qt6::Widgets)
 qt_add_executable(JoeAndroidEmulator WIN32 app/main.cpp app/Version.rc)
 target_link_libraries(JoeAndroidEmulator PRIVATE joe_ui)

@@ -24,6 +24,7 @@
 #include <QRegularExpression>
 #include <QTextStream>
 #include <QUrl>
+#include <cmath>
 
 namespace joe {
 namespace {
@@ -47,6 +48,10 @@ QIcon glyph(int id,QColor ink=QColor("#D2DFEE")){
     }else if(id==5){
         p.drawLine(6,11,26,11);p.drawPolyline(QPolygonF{{20,6},{26,11},{20,16}});
         p.drawLine(26,21,6,21);p.drawPolyline(QPolygonF{{12,16},{6,21},{12,26}});
+    }else if(id==6){
+        p.drawEllipse(QPointF(16,12),7,7);
+        p.drawPolyline(QPolygonF{{10.5,16.5},{16,27.5},{21.5,16.5}});
+        p.drawEllipse(QPointF(16,12),2.2,2.2);
     }
     QIcon icon(pm);icon.addPixmap(pm,QIcon::Disabled);return icon;
 }
@@ -208,6 +213,7 @@ MainWindow::MainWindow(const QString& sdk,const QString& avdHome):
         {0,0,"nav0","虚拟设备"},
         {1,1,"nav1","应用桌面"},
         {4,5,"nav4","互通工具"},
+        {5,6,"nav5","虚拟定位"},
         {2,2,"nav2","运行诊断"},
         {3,3,"nav3","环境设置"},
     };
@@ -220,15 +226,23 @@ MainWindow::MainWindow(const QString& sdk,const QString& avdHome):
         connect(navBtn,&QPushButton::clicked,this,[this,pageIdx]{selectPage(pageIdx);});
     }
     left->addStretch();sideStatus=label("","sideStatus");left->addWidget(sideStatus);
-    left->addWidget(label("  v1.3.0    /    Windows x64","caption"));
+    left->addWidget(label("  v1.4.0    /    Windows x64","caption"));
     pages=new QStackedWidget;row->addWidget(pages,1);
     pages->addWidget(devicePage());       // 0
     pages->addWidget(appsPage());         // 1
     pages->addWidget(diagnosticsPage());  // 2
     pages->addWidget(settingsPage());     // 3
     pages->addWidget(interopPage());      // 4
+    pages->addWidget(locationPage());     // 5
     connect(&manager,&Manager::journal,this,&MainWindow::log);
     connect(&manager,&Manager::changed,this,&MainWindow::syncUi);
+    connect(&manager,&Manager::locationUpdated,this,[this](double lat,double lon){
+        if(mapWidget)mapWidget->setActiveRoutePoint(lat,lon);
+        if(manager.routePlaying()){
+            if(latEdit)latEdit->setText(QString::number(lat,'f',6));
+            if(lonEdit)lonEdit->setText(QString::number(lon,'f',6));
+        }
+    });
     connect(&manager,&Manager::guestClipboardReceived,this,[this](const QString& text){
         if(auto* cb=QApplication::clipboard()){
             ignoreHostClip=true;
@@ -511,6 +525,143 @@ QWidget* MainWindow::interopPage(){
     });
     return page;
 }
+QWidget* MainWindow::locationPage(){
+    auto page=new QWidget;
+    auto v=pageLayout(page,"虚拟定位","支持手动输入经纬度、轻量级地图选点（离线网格回退）与 GPX / KML 动态路线模拟。");
+
+    auto coordCard=panel();
+    auto cLayout=new QVBoxLayout(coordCard);cLayout->setContentsMargins(18,14,18,14);cLayout->setSpacing(10);
+    auto row1=new QHBoxLayout;row1->setSpacing(10);
+    row1->addWidget(label("纬度","muted"));
+    latEdit=new QLineEdit("31.230400");latEdit->setObjectName("latEdit");latEdit->setMaximumWidth(130);
+    row1->addWidget(latEdit);
+    row1->addWidget(label("经度","muted"));
+    lonEdit=new QLineEdit("121.473700");lonEdit->setObjectName("lonEdit");lonEdit->setMaximumWidth(135);
+    row1->addWidget(lonEdit);
+    row1->addWidget(label("海拔(m)","muted"));
+    altEdit=new QLineEdit("12.0");altEdit->setObjectName("altEdit");altEdit->setMaximumWidth(75);
+    row1->addWidget(altEdit);
+    cityCombo=new QComboBox;cityCombo->setObjectName("cityCombo");
+    cityCombo->addItem("常用城市预设…","");
+    cityCombo->addItem("上海 · 外滩","31.239700,121.490600");
+    cityCombo->addItem("北京 · 天安门","39.908700,116.397500");
+    cityCombo->addItem("深圳 · 市民中心","22.543100,114.057900");
+    cityCombo->addItem("东京 · 东京塔","35.658600,139.745400");
+    cityCombo->addItem("旧金山 · 金门大桥","37.819900,-122.478300");
+    cityCombo->addItem("伦敦 · 大本钟","51.500700,-0.124600");
+    row1->addWidget(cityCombo,1);
+    applyGpsBtn=button("应用定位","applyGps","primary");
+    row1->addWidget(applyGpsBtn);
+    cLayout->addLayout(row1);
+
+    auto row2=new QHBoxLayout;row2->setSpacing(12);
+    gcj02Check=new QCheckBox("输入为火星坐标 (GCJ-02)，发送前自动转 WGS-84");gcj02Check->setObjectName("gcj02Check");
+    auto zoomInBtn=button("放大 +","mapZoomIn");zoomInBtn->setMinimumHeight(30);
+    auto zoomOutBtn=button("缩小 -","mapZoomOut");zoomOutBtn->setMinimumHeight(30);
+    row2->addWidget(gcj02Check,1);row2->addWidget(zoomOutBtn);row2->addWidget(zoomInBtn);
+    cLayout->addLayout(row2);
+    v->addWidget(coordCard);
+
+    mapWidget=new MapWidget;mapWidget->setObjectName("mapWidget");
+    mapWidget->setMarker(31.2304,121.4737,true);
+    v->addWidget(mapWidget,1);
+
+    auto routeCard=panel();
+    auto rLayout=new QVBoxLayout(routeCard);rLayout->setContentsMargins(18,12,18,12);rLayout->setSpacing(8);
+    auto rRow=new QHBoxLayout;rRow->setSpacing(10);
+    importRouteBtn=button("导入 GPX / KML","importRoute");
+    routeSpeedCombo=new QComboBox;routeSpeedCombo->setObjectName("routeSpeedCombo");
+    routeSpeedCombo->addItem("步行 (1.4 m/s)",1.4);
+    routeSpeedCombo->addItem("骑行 (5.0 m/s)",5.0);
+    routeSpeedCombo->addItem("驾车 (15.0 m/s)",15.0);
+    routeSpeedCombo->addItem("高速 (30.0 m/s)",30.0);
+    routeSpeedCombo->setCurrentIndex(2);
+    routeLoopCheck=new QCheckBox("循环播放");routeLoopCheck->setObjectName("routeLoopCheck");
+    playRouteBtn=button("开始路线模拟","playRoute","primary");
+    stopRouteBtn=button("停止路线","stopRoute","stop");
+    rRow->addWidget(importRouteBtn);rRow->addWidget(routeSpeedCombo);rRow->addWidget(routeLoopCheck);
+    rRow->addStretch();rRow->addWidget(playRouteBtn);rRow->addWidget(stopRouteBtn);
+    rLayout->addLayout(rRow);
+    routeInfo=label("尚未导入轨迹文件（支持标准 GPX / KML，也可直接拖入主窗口）","muted");routeInfo->setObjectName("routeInfo");
+    rLayout->addWidget(routeInfo);
+    gpsStatus=label("设备就绪后即可通过 gRPC（含防回滚锁）或控制台注入实时定位。","muted");gpsStatus->setObjectName("gpsStatus");
+    rLayout->addWidget(gpsStatus);
+    v->addWidget(routeCard);
+
+    connect(cityCombo,&QComboBox::currentIndexChanged,this,[this]{
+        auto data=cityCombo->currentData().toString();
+        if(data.isEmpty())return;
+        auto parts=data.split(',');
+        if(parts.size()==2){
+            gcj02Check->setChecked(false);
+            latEdit->setText(parts[0]);
+            lonEdit->setText(parts[1]);
+            mapWidget->setMarker(parts[0].toDouble(),parts[1].toDouble(),true);
+        }
+    });
+    connect(mapWidget,&MapWidget::pointPicked,this,[this](double lat,double lon){
+        gcj02Check->setChecked(false);
+        latEdit->setText(QString::number(lat,'f',6));
+        lonEdit->setText(QString::number(lon,'f',6));
+    });
+    connect(zoomInBtn,&QPushButton::clicked,this,[this]{mapWidget->setZoom(mapWidget->zoom()+1);});
+    connect(zoomOutBtn,&QPushButton::clicked,this,[this]{mapWidget->setZoom(mapWidget->zoom()-1);});
+    connect(applyGpsBtn,&QPushButton::clicked,this,[this]{
+        bool okLat=false,okLon=false;
+        double lat=latEdit->text().trimmed().toDouble(&okLat);
+        double lon=lonEdit->text().trimmed().toDouble(&okLon);
+        double alt=altEdit->text().trimmed().toDouble();
+        if(!okLat||!okLon||!isValidCoord(lat,lon)){
+            gpsStatus->setText("请输入有效经纬度（纬度 -90~90，经度 -180~180）。");
+            return;
+        }
+        if(gcj02Check->isChecked()){
+            auto wgs=gcj02ToWgs84(lat,lon);
+            lat=wgs.lat;lon=wgs.lon;
+        }
+        mapWidget->setMarker(lat,lon,true);
+        manager.setStaticLocation(lat,lon,std::isfinite(alt)?alt:0.0);
+    });
+    connect(importRouteBtn,&QPushButton::clicked,this,[this]{
+        auto initial=QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
+        auto file=QFileDialog::getOpenFileName(this,"导入 GPX / KML 轨迹文件",initial,"轨迹文件 (*.gpx *.kml)",nullptr,QFileDialog::DontUseNativeDialog);
+        if(!file.isEmpty())loadRouteFromFile(file);
+    });
+    connect(playRouteBtn,&QPushButton::clicked,this,[this]{
+        if(!manager.routePlaying()){
+            if(loadedRoute.size()<2){
+                gpsStatus->setText("请先导入包含至少 2 个坐标点的 GPX 或 KML 文件。");
+                return;
+            }
+            double speed=routeSpeedCombo->currentData().toDouble();
+            manager.startRoutePlayback(loadedRoute,speed,routeLoopCheck->isChecked());
+        }else if(manager.routePaused()){
+            manager.resumeRoutePlayback();
+        }else{
+            manager.pauseRoutePlayback();
+        }
+    });
+    connect(stopRouteBtn,&QPushButton::clicked,&manager,&Manager::stopRoutePlayback);
+    return page;
+}
+void MainWindow::loadRouteFromFile(const QString& filePath){
+    QString err;
+    auto pts=loadTrackFile(filePath,&err);
+    if(pts.size()<2){
+        gpsStatus->setText(err.isEmpty()?QStringLiteral("轨迹点数不足（至少需要 2 个点）。"):err);
+        return;
+    }
+    loadedRoute=std::move(pts);
+    loadedRouteName=QFileInfo(filePath).fileName();
+    const double meters=routeTotalMeters(loadedRoute);
+    mapWidget->setRoute(loadedRoute);
+    latEdit->setText(QString::number(loadedRoute.first().lat,'f',6));
+    lonEdit->setText(QString::number(loadedRoute.first().lon,'f',6));
+    routeInfo->setText(QStringLiteral("已加载轨迹：%1 · %2 个节点 · 全长 %3 m")
+                           .arg(loadedRouteName).arg(loadedRoute.size()).arg(meters,0,'f',0));
+    gpsStatus->setText("轨迹已就绪，点击“开始路线模拟”即可按设定速度移动。");
+    syncUi();
+}
 QWidget* MainWindow::diagnosticsPage(){
     auto page=new QWidget;
     auto v=pageLayout(page,"运行诊断","查看工具版本、加速状态和本次会话的设备事件。");
@@ -752,6 +903,16 @@ void MainWindow::syncUi(){
     if(syncShareBtn)syncShareBtn->setEnabled(ready&&!manager.sharedFolder().isEmpty());
     if(openShareBtn)openShareBtn->setEnabled(!manager.sharedFolder().isEmpty());
     if(shareStatus&&!manager.lastTransfer.isEmpty())shareStatus->setText(manager.lastTransfer);
+    if(applyGpsBtn)applyGpsBtn->setEnabled(ready);
+    if(playRouteBtn){
+        bool playing=manager.routePlaying();
+        bool paused=manager.routePaused();
+        playRouteBtn->setEnabled(ready&&(playing||loadedRoute.size()>=2));
+        playRouteBtn->setText(!playing?QStringLiteral("开始路线模拟")
+                                      :(paused?QStringLiteral("继续模拟"):QStringLiteral("暂停模拟")));
+    }
+    if(stopRouteBtn)stopRouteBtn->setEnabled(manager.routePlaying());
+    if(gpsStatus&&!manager.lastLocationStatus.isEmpty())gpsStatus->setText(manager.lastLocationStatus);
     install->setEnabled(ready);reload->setEnabled(ready);
     refresh->setEnabled(!manager.working());editGroup->setEnabled(!manager.running()&&!manager.working());
     status->setText(manager.summary);configInfo->setText(manager.summary);
@@ -863,6 +1024,10 @@ void MainWindow::dropEvent(QDropEvent* e){
     if(file.endsWith(QStringLiteral(".apk"),Qt::CaseInsensitive)){
         selectPage(1);
         confirmAndInstallApk(file);
+    }else if(file.endsWith(QStringLiteral(".gpx"),Qt::CaseInsensitive)||
+             file.endsWith(QStringLiteral(".kml"),Qt::CaseInsensitive)){
+        selectPage(5);
+        loadRouteFromFile(file);
     }else{
         selectPage(4);
         manager.pushFileToDevice(file);

@@ -92,3 +92,12 @@ Qt Widgets 主窗口与四个页面已接入。Windows 原生窗口中文显示�
   - **原生 H.264 MP4 录屏**：通过 `adb shell screenrecord` + 退出前 `SIGINT` 安全封装 `moov` 原子并自动拉回本地，同步清理设备端临时文件。
 - 构建与验证：Release x64 零警告通过，CTest 5/5 通过（`1.30s`）；打包产物 `outputs\Joe-Android-Emulator-1.3.0-win-x64.zip`（SHA-256：`A69DA08AECFC0F012FEA352644C8CEDFA8B552DD4FEFB4F5322A9B9292E8BAC9`）。
 - 真机 GUI 验收（`Joe_API_35`）：gRPC 通道自动连通；宿主机剪贴板推送成功；双向共享目录验证宿主机→设备与设备→宿主机内容一致；原生 MP4 录屏保存 `Joe_20261213-101551.mp4`（`432,502 bytes`，校验含完整 `ftyp` 与 `moov` 原子，设备端临时文件已清理）；停机 `22.26s` 确认退出，5554/5555/8554 端口全释放，残留进程 `0`，VBS 维持为 `2`。
+
+## 2026-12-13 · M11 · V1.4.0 虚拟定位（静止选点与 GPX/KML 动态路线）发布及真机验收通过
+
+- 新增能力：
+  - **轻量级地图选点与坐标管理**（`src/ui/MapWidget.{h,cpp}`）：基于 `QPainter` + `Qt6Network` 实现零 WebEngine 内存开销的瓦片地图控件（支持 OSM 瓦片缓存与离线网格回退、拖拽平移、滚轮缩放、左键选点、轨迹折线与实时位置标记）；支持手动经纬度/海拔输入、常用城市预设及可选 GCJ-02 转 WGS-84 纠偏开关。
+  - **GPX 1.1 / KML 2.2 轨迹解析与动态路线模拟**（`src/android/LocationRoute.{h,cpp}`）：支持标准 GPX/KML 文件导入与主窗口拖放加载、Haversine 距离插值与航向计算、多档速度选择（步行/骑行/驾车/高速）、循环播放、暂停/继续/停止控制。
+  - **防回滚 GPS 注入**：优先通过自研 gRPC `setGps(passiveUpdate=false)` 实时注入（彻底避免 Emulator LocationUI 回滚覆盖），断连时自动降级至 `adb emu geo fix`。
+- 构建与验证：Release x64 零警告通过，CTest 5/5 通过（`1.36s`）；打包产物 `outputs\Joe-Android-Emulator-1.4.0-win-x64.zip`（SHA-256：`E655F352ACC956DA32A90DCDAA5EF929871B4717120A2E6C825C1C4528DD1DCB`）。
+- 真机 GUI 验收（`Joe_API_35`）：`7.11s` 就绪；gRPC 静止定位 `35.65860, 139.74540` 注入成功（同时确认 AOSP 空载时 `GnssService` 处于省电 `ProviderRequest[OFF]`，将在 V1.6 Google Play 镜像下进一步验证 GMS 主动位置消费）；导入 3 点 GPX 路线（全长 `2224 m`）并以 `15.0 m/s` 连续推进 4s 实时更新坐标；停机 `22.21s`，0 残留进程与监听端口。

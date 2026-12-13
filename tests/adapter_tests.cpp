@@ -1,3 +1,4 @@
+#include "android/LocationRoute.h"
 #include "android/ProtoWire.h"
 #include "android/Sdk.h"
 #include <QCoreApplication>
@@ -89,6 +90,18 @@ int main(int argc,char** argv) {
     auto grpcFlags=buildLaunchArguments(L"Joe_API_35",5554,rawOpt,8554);
     REQUIRE(std::find(grpcFlags.begin(),grpcFlags.end(),L"-grpc")!=grpcFlags.end());
     REQUIRE(std::find(grpcFlags.begin(),grpcFlags.end(),L"-grpc-use-token")!=grpcFlags.end());
+    REQUIRE(isValidCoord(31.2304,121.4737) && !isValidCoord(95.0,120.0) && !isValidCoord(31.0,190.0));
+    auto gpx=parseGpxXml("<gpx><trk><trkseg><trkpt lat=\"31.2304\" lon=\"121.4737\"><ele>12.5</ele></trkpt><trkpt lat=\"31.2404\" lon=\"121.4837\"><ele>15.0</ele></trkpt></trkseg></trk></gpx>");
+    REQUIRE(gpx.size()==2 && std::abs(gpx[0].alt-12.5)<1e-6 && routeTotalMeters(gpx)>1200.0);
+    auto mid=sampleRouteAtDistance(gpx,routeTotalMeters(gpx)*0.5);
+    REQUIRE(!mid.finished && std::abs(mid.point.lat-31.2354)<0.001 && std::abs(mid.point.lon-121.4787)<0.001);
+    auto endSample=sampleRouteAtDistance(gpx,routeTotalMeters(gpx)+100.0);
+    REQUIRE(endSample.finished && std::abs(endSample.point.lat-31.2404)<1e-6);
+    auto kml=parseKmlXml("<kml><Document><Placemark><LineString><coordinates>121.4737,31.2304,10 121.4837,31.2404,20</coordinates></LineString></Placemark></Document></kml>");
+    REQUIRE(kml.size()==2 && std::abs(kml[0].lat-31.2304)<1e-6 && std::abs(kml[1].lon-121.4837)<1e-6);
+    auto gcj=wgs84ToGcj02(31.2304,121.4737);
+    auto wgsBack=gcj02ToWgs84(gcj.lat,gcj.lon);
+    REQUIRE(std::abs(wgsBack.lat-31.2304)<0.0002 && std::abs(wgsBack.lon-121.4737)<0.0002);
     REQUIRE(userError({1,{},"Failure [INSTALL_FAILED_ALREADY_EXISTS]"}).contains("拒绝覆盖"));
     Runner runner;
     auto run=[&](QString exe,QStringList a,int timeout){

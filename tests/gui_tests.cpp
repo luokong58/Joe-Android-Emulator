@@ -24,6 +24,8 @@ int main(int argc,char** argv) {
     QTest::mouseClick(b("viewToggle"),Qt::LeftButton);
     QTest::mouseClick(b("nav4"),Qt::LeftButton);
     if(!b("recordBtn")->isVisible()||b("recordBtn")->isEnabled()||b("sendFile")->isEnabled()||b("pushClip")->isEnabled())return 6;
+    QTest::mouseClick(b("nav5"),Qt::LeftButton);
+    if(!b("applyGps")->isVisible()||b("applyGps")->isEnabled()||b("playRoute")->isEnabled()||!w.findChild<joe::MapWidget*>("mapWidget"))return 7;
     QTest::mouseClick(b("nav2"),Qt::LeftButton);
     if(w.findChild<QPlainTextEdit*>("logs")->toPlainText().isEmpty())return 4;
     QTest::mouseClick(b("nav3"),Qt::LeftButton);
