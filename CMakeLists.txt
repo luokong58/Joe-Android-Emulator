@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(JoeAndroidEmulator VERSION 1.6.0 LANGUAGES CXX)
+project(JoeAndroidEmulator VERSION 2.0.0 LANGUAGES CXX)
 if(NOT WIN32 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
   message(FATAL_ERROR "Use a Windows x64 toolchain")
 endif()

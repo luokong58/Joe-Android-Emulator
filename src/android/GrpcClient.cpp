@@ -73,6 +73,7 @@ void GrpcClient::connectToEmulator(int port, const QString& authToken) {
     nextStreamId_ = 1;
     connUnackedBytes_ = 0;
     rxRaw_.clear();
+    rxRawPos_ = 0;
     socket_.connectToHost(QHostAddress::LocalHost, static_cast<quint16>(port));
 }
 
@@ -85,6 +86,7 @@ void GrpcClient::disconnectFromEmulator() {
         if (it.value().onFinish) it.value().onFinish(false, QStringLiteral("gRPC 连接已关闭"));
     }
     rxRaw_.clear();
+    rxRawPos_ = 0;
     if (socket_.state() != QAbstractSocket::UnconnectedState) {
         socket_.abort();
     }
@@ -96,18 +98,18 @@ void GrpcClient::onSocketConnected() {
     // HTTP/2 client connection preface (RFC 7540 Section 3.5)
     socket_.write("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n", 24);
 
-    // Client SETTINGS: INITIAL_WINDOW_SIZE=16MB, MAX_FRAME_SIZE=16MB-1
+    // Client SETTINGS: INITIAL_WINDOW_SIZE=32MB, MAX_FRAME_SIZE=16MB-1
     QByteArray settings;
     settings.append(static_cast<char>(0x00));
     settings.append(static_cast<char>(0x04));  // SETTINGS_INITIAL_WINDOW_SIZE
-    appendU32BE(settings, 16u * 1024u * 1024u);
+    appendU32BE(settings, 32u * 1024u * 1024u);
     settings.append(static_cast<char>(0x00));
     settings.append(static_cast<char>(0x05));  // SETTINGS_MAX_FRAME_SIZE
     appendU32BE(settings, 16777215u);
     sendFrame(0x04, 0x00, 0, settings);
 
-    // Open connection-level receive window by +32MB
-    sendWindowUpdate(0, 32u * 1024u * 1024u);
+    // Open connection-level receive window by +64MB for smooth 30-60fps RGBA8888 streaming
+    sendWindowUpdate(0, 64u * 1024u * 1024u);
     socket_.flush();
 
     connected_ = true;
@@ -236,44 +238,53 @@ void GrpcClient::cancelStream(std::uint32_t streamId) {
 
 void GrpcClient::onSocketReadyRead() {
     rxRaw_.append(socket_.readAll());
-    while (rxRaw_.size() >= 9) {
-        const char* p = rxRaw_.constData();
+    bool needFlush = false;
+    while (rxRaw_.size() - rxRawPos_ >= 9) {
+        const char* p = rxRaw_.constData() + rxRawPos_;
         const std::uint32_t len =
             (static_cast<std::uint32_t>(static_cast<unsigned char>(p[0])) << 16) |
             (static_cast<std::uint32_t>(static_cast<unsigned char>(p[1])) << 8) |
             static_cast<std::uint32_t>(static_cast<unsigned char>(p[2]));
-        if (rxRaw_.size() < static_cast<qsizetype>(9 + len)) break;
+        if (rxRaw_.size() - rxRawPos_ < static_cast<qsizetype>(9 + len)) break;
 
         const std::uint8_t type = static_cast<std::uint8_t>(p[3]);
         const std::uint8_t flags = static_cast<std::uint8_t>(p[4]);
         const std::uint32_t sid = readU32BE(p + 5) & 0x7FFFFFFFu;
-        QByteArray payload = rxRaw_.mid(9, static_cast<qsizetype>(len));
-        rxRaw_.remove(0, static_cast<qsizetype>(9 + len));
+        const char* payloadPtr = p + 9;
+        rxRawPos_ += static_cast<qsizetype>(9 + len);
 
-        handleFrame(type, flags, sid, payload);
+        handleFrame(type, flags, sid, payloadPtr, static_cast<qsizetype>(len));
+        needFlush = true;
+        if (!connected_) return;
     }
+    if (rxRawPos_ >= rxRaw_.size()) {
+        rxRaw_.clear();
+        rxRawPos_ = 0;
+    } else if (rxRawPos_ >= 131072) {
+        rxRaw_.remove(0, rxRawPos_);
+        rxRawPos_ = 0;
+    }
+    if (needFlush && connected_) socket_.flush();
 }
 
 void GrpcClient::handleFrame(std::uint8_t type, std::uint8_t flags, std::uint32_t streamId,
-                             const QByteArray& payload) {
+                             const char* payload, qsizetype payloadLen) {
     switch (type) {
     case 0x04:  // SETTINGS
         if ((flags & 0x01u) == 0) {
             sendFrame(0x04, 0x01, 0, {});  // SETTINGS ACK
-            socket_.flush();
         }
         break;
 
     case 0x06:  // PING
-        if ((flags & 0x01u) == 0 && payload.size() == 8) {
-            sendFrame(0x06, 0x01, 0, payload);  // PING ACK
-            socket_.flush();
+        if ((flags & 0x01u) == 0 && payloadLen == 8) {
+            sendFrame(0x06, 0x01, 0, QByteArray(payload, 8));  // PING ACK
         }
         break;
 
     case 0x03:  // RST_STREAM
         if (streamId != 0) {
-            std::uint32_t err = payload.size() >= 4 ? readU32BE(payload.constData()) : 0;
+            std::uint32_t err = payloadLen >= 4 ? readU32BE(payload) : 0;
             finishStream(streamId, false, QStringLiteral("gRPC 流被重置 (%1)").arg(err));
         }
         break;
@@ -285,15 +296,34 @@ void GrpcClient::handleFrame(std::uint8_t type, std::uint8_t flags, std::uint32_
     case 0x01:  // HEADERS
     case 0x09:  // CONTINUATION
         if (streamId != 0 && (flags & 0x01u) != 0) {
-            // END_STREAM on trailers/headers -> stream completed
-            finishStream(streamId, true, {});
+            // Check literal grpc-status header in HTTP/2 trailers so non-zero gRPC errors never report ok=true.
+            const QByteArray raw(payload, payloadLen);
+            int grpcStatus = 0;
+            bool hasStatus = false;
+            const QByteArray key("grpc-status");
+            const qsizetype idx = raw.indexOf(key);
+            if (idx >= 0 && idx + key.size() + 1 < raw.size()) {
+                const unsigned char vLen = static_cast<unsigned char>(raw.at(idx + key.size()));
+                if ((vLen & 0x80u) == 0 && vLen > 0 && idx + key.size() + 1 + vLen <= raw.size()) {
+                    const QByteArray val = raw.mid(idx + key.size() + 1, vLen);
+                    bool okNum = false;
+                    int parsed = val.toInt(&okNum);
+                    if (okNum) {
+                        grpcStatus = parsed;
+                        hasStatus = true;
+                    }
+                }
+            }
+            const bool ok = !hasStatus || grpcStatus == 0;
+            finishStream(streamId, ok,
+                         ok ? QString{} : QStringLiteral("gRPC status=%1").arg(grpcStatus));
         }
         break;
 
     case 0x00: {  // DATA
-        const std::uint32_t rawLen = static_cast<std::uint32_t>(payload.size());
+        const std::uint32_t rawLen = static_cast<std::uint32_t>(payloadLen);
         connUnackedBytes_ += rawLen;
-        if (connUnackedBytes_ >= 65536u) {
+        if (connUnackedBytes_ >= 262144u) {
             sendWindowUpdate(0, connUnackedBytes_);
             connUnackedBytes_ = 0;
         }
@@ -303,39 +333,45 @@ void GrpcClient::handleFrame(std::uint8_t type, std::uint8_t flags, std::uint32_
         if (it == streams_.end()) break;
 
         it->unackedBytes += rawLen;
-        if (it->unackedBytes >= 65536u && (flags & 0x01u) == 0) {
+        if (it->unackedBytes >= 262144u && (flags & 0x01u) == 0) {
             sendWindowUpdate(streamId, it->unackedBytes);
             it->unackedBytes = 0;
         }
 
         qsizetype start = 0;
-        qsizetype dataLen = payload.size();
+        qsizetype dataLen = payloadLen;
         if ((flags & 0x08u) != 0 && dataLen >= 1) {  // PADDED
-            const qsizetype pad = static_cast<unsigned char>(payload.at(0));
+            const qsizetype pad = static_cast<unsigned char>(payload[0]);
             start = 1;
             dataLen = std::max<qsizetype>(0, dataLen - 1 - pad);
         }
         if (dataLen > 0) {
-            it->rxBuf.append(payload.constData() + start, dataLen);
+            it->rxBuf.append(payload + start, dataLen);
         }
 
-        // Extract all complete gRPC length-prefixed messages
-        while (it != streams_.end() && it->rxBuf.size() >= 5) {
-            const std::uint32_t msgLen = readU32BE(it->rxBuf.constData() + 1);
-            if (it->rxBuf.size() < static_cast<qsizetype>(5 + msgLen)) break;
-            QByteArray msg = it->rxBuf.mid(5, static_cast<qsizetype>(msgLen));
-            it->rxBuf.remove(0, static_cast<qsizetype>(5 + msgLen));
+        // Extract all complete gRPC length-prefixed messages with O(1) cursor advance
+        while (it != streams_.end() && (it->rxBuf.size() - it->rxPos) >= 5) {
+            const char* base = it->rxBuf.constData() + it->rxPos;
+            const std::uint32_t msgLen = readU32BE(base + 1);
+            if ((it->rxBuf.size() - it->rxPos) < static_cast<qsizetype>(5 + msgLen)) break;
+            QByteArray msg(base + 5, static_cast<qsizetype>(msgLen));
+            it->rxPos += static_cast<qsizetype>(5 + msgLen);
+            if (it->rxPos >= it->rxBuf.size()) {
+                it->rxBuf.clear();
+                it->rxPos = 0;
+            } else if (it->rxPos >= 524288) {
+                it->rxBuf.remove(0, it->rxPos);
+                it->rxPos = 0;
+            }
             it->receivedMessage = true;
             auto cb = it->onMessage;
             if (cb) cb(msg);
-            // Re-lookup iterator in case callback cancelled/modified streams_
             it = streams_.find(streamId);
         }
 
         if ((flags & 0x01u) != 0) {
             finishStream(streamId, true, {});
         }
-        socket_.flush();
         break;
     }
 

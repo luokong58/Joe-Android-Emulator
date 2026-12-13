@@ -16,7 +16,9 @@ int main(int argc,char** argv) {
     auto* hram=w.findChild<QLabel*>("hostRam");
     auto* gpu=w.findChild<QComboBox*>("gpuCombo");
     auto* cold=w.findChild<QCheckBox*>("coldBootCheck");
-    if(!rt||!rt->text().contains("未运行")||!hram||!gpu||!cold)return 2;
+    auto* indep=w.findChild<QCheckBox*>("independentWinCheck");
+    auto* canvas=w.findChild<joe::ScreenCanvas*>("screenCanvas");
+    if(!rt||!rt->text().contains("未运行")||!hram||!gpu||!cold||!indep||!canvas)return 2;
     w.grab().save("device.png");
     QTest::mouseClick(b("nav1"),Qt::LeftButton);
     if(!b("install")->isVisible()||b("reload")->isEnabled()||b("launchApp")->isEnabled()||b("appDetail")->isEnabled()||b("uninstallApp")->isEnabled())return 3;

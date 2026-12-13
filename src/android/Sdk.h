@@ -58,6 +58,7 @@ struct LaunchOptions {
     int cores = 0;       // 0 = AVD default, else [1, 8]
     bool coldBoot = false;
     bool noAudio = false;
+    bool unifiedWindow = true;  // V2.0 default: embed screen via -qt-hide-window + gRPC streamScreenshot
     QString httpProxy;   // optional validated "host:port"
 };
 struct AppEntry {
@@ -125,6 +126,8 @@ std::vector<std::wstring> buildLaunchArguments(const std::wstring& avdName, int 
                                                const LaunchOptions& opt, int grpcPort = 0);
 int pickGrpcPort(const std::vector<int>& occupied);
 QString readConsoleAuthToken();
+QString parseGrpcTokenFromDiscoveryIni(const QString& iniText, int expectedGrpcPort);
+QString findGrpcSessionToken(int expectedGrpcPort, unsigned long expectedPid = 0);
 QString sanitizeShareFileName(const QString& name);
 QVector<RemoteShareFile> parseDeviceShareListing(const QString& text);
 QStringList screenrecordArguments(const QString& serial, const QString& remotePath,

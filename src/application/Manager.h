@@ -23,6 +23,9 @@ public:
     bool running() const {return active;}
     bool working() const {return busy;}
     bool grpcReady() const {return active && grpc.isConnected();}
+    bool unifiedSession() const {return active && options.unifiedWindow && grpcPort > 0;}
+    bool videoStreaming() const {return videoStreamId != 0;}
+    bool landscape() const {return landscapeMode;}
     bool recording() const {return recorderProc != nullptr || recordStopping;}
     bool clipboardSync() const {return clipSyncEnabled;}
     bool sharedSync() const {return shareSyncEnabled;}
@@ -70,6 +73,12 @@ public:
     void applyNetworkProfile(const QString& speedSpec, const QString& delaySpec);
     void applyHttpProxy(const QString& rawEndpoint);
     void clearHttpProxy();
+    void sendTouch(const QVector<TouchPoint>& touches);
+    void sendSystemKey(const QString& keyName);
+    void sendKeyCode(int winVirtualKey, bool down);
+    void sendTextInput(const QString& text);
+    void sendVolumeKey(bool up);
+    void toggleScreenRotation();
     void refreshApps();
     void inspect();
 signals:
@@ -81,6 +90,7 @@ signals:
     void recordingSaved(QString path);
     void guestClipboardReceived(QString text);
     void locationUpdated(double lat, double lon);
+    void videoFrameReceived(FrameImage frame);
 private:
     using Callback=Runner::Callback;
     using Next=std::function<void()>;
@@ -106,6 +116,8 @@ private:
     bool recordStopping = false;
     bool clipSyncEnabled = true;
     std::uint32_t clipStreamId = 0;
+    std::uint32_t videoStreamId = 0;
+    bool landscapeMode = false;
     QString lastSyncedClip;
     QString shareDirPath;
     bool shareSyncEnabled = false;
@@ -131,6 +143,8 @@ private:
     void ensureGrpcConnected();
     void startClipboardStream();
     void stopClipboardStream();
+    void startVideoStream();
+    void stopVideoStream();
     void injectGps(const GeoPoint& pt, double speedMps, double bearingDeg, bool announce);
     void stepRoutePlayback();
     void finalizeRecording();

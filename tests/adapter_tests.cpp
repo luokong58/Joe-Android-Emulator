@@ -90,6 +90,17 @@ int main(int argc,char** argv) {
     auto grpcFlags=buildLaunchArguments(L"Joe_API_35",5554,rawOpt,8554);
     REQUIRE(std::find(grpcFlags.begin(),grpcFlags.end(),L"-grpc")!=grpcFlags.end());
     REQUIRE(std::find(grpcFlags.begin(),grpcFlags.end(),L"-grpc-use-token")!=grpcFlags.end());
+    REQUIRE(std::find(grpcFlags.begin(),grpcFlags.end(),L"-qt-hide-window")!=grpcFlags.end());
+    LaunchOptions indepOpt=rawOpt;indepOpt.unifiedWindow=false;
+    auto indepFlags=buildLaunchArguments(L"Joe_API_35",5554,indepOpt,8554);
+    REQUIRE(std::find(indepFlags.begin(),indepFlags.end(),L"-qt-hide-window")==indepFlags.end());
+    // ProtoWire V2.0 video/input/rotation wire tests
+    REQUIRE(!encodeImageFormat(1,1080,1080,0).isEmpty());
+    REQUIRE(!encodeTouchEvent({{100,200,0,1024}}).isEmpty());
+    REQUIRE(!encodeKeyboardEvent(0,2,0,"GoHome",{}).isEmpty());
+    REQUIRE(!encodeRotationModel(0.0f,0.0f,90.0f).isEmpty());
+    REQUIRE(parseGrpcTokenFromDiscoveryIni("port.serial=5554\ngrpc.port=8554\ngrpc.token=secret-tok-123\n",8554)=="secret-tok-123");
+    REQUIRE(parseGrpcTokenFromDiscoveryIni("grpc.port=8555\ngrpc.token=wrong\n",8554).isEmpty());
     REQUIRE(isValidCoord(31.2304,121.4737) && !isValidCoord(95.0,120.0) && !isValidCoord(31.0,190.0));
     auto gpx=parseGpxXml("<gpx><trk><trkseg><trkpt lat=\"31.2304\" lon=\"121.4737\"><ele>12.5</ele></trkpt><trkpt lat=\"31.2404\" lon=\"121.4837\"><ele>15.0</ele></trkpt></trkseg></trk></gpx>");
     REQUIRE(gpx.size()==2 && std::abs(gpx[0].alt-12.5)<1e-6 && routeTotalMeters(gpx)>1200.0);

@@ -175,7 +175,7 @@ QLabel#title{font-size:25px;font-weight:700; color:#10283C;}
 QLabel#sub{font-size:16px;font-weight:600;}
 QLabel#muted{color:#526B7F;font-size:13px;}
 QFrame#panel{background:white;border:1px solid #D8E3EC;border-radius:14px;}
-QLabel#badge{background:#E2F4EE;color:#076854;border-radius:11px;padding:4px 12px;font-size:13px;font-weight:600;}
+QLabel#badge,QLabel#unifiedBadge{background:#E2F4EE;color:#076854;border-radius:11px;padding:4px 12px;font-size:13px;font-weight:600;}
 QPushButton{border:1px solid #C9D7E1;border-radius:8px;padding:6px 16px;background:white;color:#17394D;font-weight:500;}
 QPushButton:hover{background:#E9F2F6;border-color:#9BBDCB;}
 QPushButton[role="primary"]{background:#087963;border-color:#087963;color:white;font-weight:600;}
@@ -186,6 +186,10 @@ QPushButton:disabled{background:#E8EEF3;color:#8294A4;border-color:#DEE6EC;}
 QPushButton[role="nav"]{background:transparent;border:0;color:#C7D8E5;padding:11px 15px;text-align:left;}
 QPushButton[role="nav"]:hover{background:#1B394E;}
 QPushButton[role="nav"]:checked{background:#214A5D;color:white;font-weight:600;}
+QFrame#emuToolbar{background:#142F44;border-radius:12px;}
+QPushButton[role="tool"]{background:transparent;border:0;border-radius:8px;color:#D6E5F0;padding:6px 4px;font-size:12px;font-weight:500;}
+QPushButton[role="tool"]:hover{background:#214A5D;color:white;}
+QPushButton[role="tool"]:disabled{background:transparent;color:#5D778B;}
 QLineEdit,QComboBox,QListWidget,QPlainTextEdit{background:white;border:1px solid #CFDAE2;border-radius:8px;selection-background-color:#087963;padding:8px;}
 QLineEdit:focus,QComboBox:focus,QPushButton:focus{border:1px solid #399D91;}
 QLineEdit:disabled,QComboBox:disabled{color:#63798A;background:#F0F4F7;}
@@ -202,7 +206,7 @@ MainWindow::MainWindow(const QString& sdk,const QString& avdHome):
     prefs(QSettings::IniFormat,QSettings::UserScope,"Joe","JoeAndroidEmulator"){
     setObjectName("JoeMain");setWindowTitle("Joe Android Emulator");setWindowIcon(glyph(4));
     setAcceptDrops(true);
-    setMinimumSize(860,602);resize(1010,680);
+    setMinimumSize(880,620);resize(1080,740);
     auto base=new QWidget;setCentralWidget(base);base->setObjectName("base");
     base->setStyleSheet(QString::fromUtf8(styleSheetText));
     auto row=new QHBoxLayout(base);row->setSpacing(0);row->setContentsMargins(0,0,0,0);
@@ -232,7 +236,7 @@ MainWindow::MainWindow(const QString& sdk,const QString& avdHome):
         connect(navBtn,&QPushButton::clicked,this,[this,pageIdx]{selectPage(pageIdx);});
     }
     left->addStretch();sideStatus=label("","sideStatus");left->addWidget(sideStatus);
-    left->addWidget(label("  v1.6.0    /    Windows x64","caption"));
+    left->addWidget(label("  v2.0.0    /    Windows x64","caption"));
     pages=new QStackedWidget;row->addWidget(pages,1);
     pages->addWidget(devicePage());       // 0
     pages->addWidget(appsPage());         // 1
@@ -249,6 +253,12 @@ MainWindow::MainWindow(const QString& sdk,const QString& avdHome):
             if(latEdit)latEdit->setText(QString::number(lat,'f',6));
             if(lonEdit)lonEdit->setText(QString::number(lon,'f',6));
         }
+    });
+    connect(&manager,&Manager::videoFrameReceived,this,[this](const FrameImage& frame){
+        if(screenCanvas)screenCanvas->setFrame(frame);
+    });
+    connect(&manager,&Manager::ended,this,[this]{
+        if(screenCanvas)screenCanvas->clearFrame();
     });
     connect(&manager,&Manager::guestClipboardReceived,this,[this](const QString& text){
         if(auto* cb=QApplication::clipboard()){
@@ -286,9 +296,15 @@ void MainWindow::selectPage(int index){
     if(auto* b=nav.value(index))b->setChecked(true);
 }
 QWidget* MainWindow::devicePage(){
+    auto rootPage=new QWidget;
+    auto rootLay=new QVBoxLayout(rootPage);rootLay->setContentsMargins(0,0,0,0);rootLay->setSpacing(0);
+    deviceModeStack=new QStackedWidget;deviceModeStack->setObjectName("deviceModeStack");
+    rootLay->addWidget(deviceModeStack,1);
+
+    // Mode 0: Launcher / Independent Window dashboard
     auto page=new QWidget;
     refresh=button("刷新状态","refresh");
-    auto v=pageLayout(page,"虚拟设备","选择一台已有的 Android 虚拟设备，画面将在独立窗口中打开。",refresh);
+    auto v=pageLayout(page,"虚拟设备","选择或新建 Android 虚拟设备；V2.0 默认在统一窗口内直接显示画面与工具栏，也可切换独立窗口兼容模式。",refresh);
     auto hero=panel();auto h=new QHBoxLayout(hero);h->setContentsMargins(24,20,24,20);h->setSpacing(28);
     h->addWidget(new DeviceArt);
     auto info=new QVBoxLayout;info->setSpacing(12);h->addLayout(info,1);
@@ -340,7 +356,8 @@ QWidget* MainWindow::devicePage(){
     auto optRow2=new QHBoxLayout;optRow2->setSpacing(20);
     coldBootCheck=new QCheckBox("冷启动（忽略快照）");coldBootCheck->setObjectName("coldBootCheck");
     noAudioCheck=new QCheckBox("静音启动（禁用音频）");noAudioCheck->setObjectName("noAudioCheck");
-    optRow2->addWidget(coldBootCheck);optRow2->addWidget(noAudioCheck);optRow2->addStretch();
+    independentWinCheck=new QCheckBox("独立窗口兼容模式（使用 Emulator 原生窗口）");independentWinCheck->setObjectName("independentWinCheck");
+    optRow2->addWidget(coldBootCheck);optRow2->addWidget(noAudioCheck);optRow2->addWidget(independentWinCheck);optRow2->addStretch();
     lStack->addLayout(optRow2);
     v->addWidget(launchGroup);
 
@@ -351,6 +368,54 @@ QWidget* MainWindow::devicePage(){
     runtimeInfo=label("未运行  ·  等待启动","muted");runtimeInfo->setObjectName("runtimeInfo");stack->addWidget(runtimeInfo);
     v->addWidget(card);
     v->addWidget(label("只管理由 Joe 启动的实例。配置仅保存于当前用户，不修改原始 AVD 配置文件。","muted"));v->addStretch();
+    deviceModeStack->addWidget(page);  // index 0
+
+    // Mode 1: V2.0 Unified Window Desktop Emulator Workspace
+    auto uPage=new QWidget;uPage->setObjectName("unifiedView");
+    auto uLay=new QVBoxLayout(uPage);uLay->setContentsMargins(18,14,18,12);uLay->setSpacing(10);
+
+    auto uTop=panel();
+    auto uTopRow=new QHBoxLayout(uTop);uTopRow->setContentsMargins(16,10,16,10);uTopRow->setSpacing(12);
+    unifiedTitle=label("统一窗口模拟器","sub");unifiedTitle->setObjectName("unifiedTitle");unifiedTitle->setWordWrap(false);
+    unifiedBadge=label("","badge");unifiedBadge->setObjectName("unifiedBadge");unifiedBadge->setWordWrap(false);
+    unifiedStats=label("等待画面流…","muted");unifiedStats->setObjectName("unifiedStats");unifiedStats->setWordWrap(false);
+    unifiedStopBtn=button("安全停止","unifiedStop","stop");unifiedStopBtn->setMinimumHeight(32);
+    uTopRow->addWidget(unifiedTitle);uTopRow->addWidget(unifiedBadge);uTopRow->addWidget(unifiedStats,1);uTopRow->addWidget(unifiedStopBtn);
+    uLay->addWidget(uTop);
+
+    auto uBody=new QHBoxLayout;uBody->setSpacing(12);
+    screenCanvas=new ScreenCanvas;screenCanvas->setObjectName("screenCanvas");
+    uBody->addWidget(screenCanvas,1);
+
+    auto tb=new QFrame;tb->setObjectName("emuToolbar");tb->setFixedWidth(84);
+    auto tbLay=new QVBoxLayout(tb);tbLay->setContentsMargins(6,10,6,10);tbLay->setSpacing(5);
+    auto makeToolBtn=[&](const QString& text,const char* id){
+        auto b=new QPushButton(text);b->setObjectName(id);b->setProperty("role","tool");
+        b->setMinimumHeight(34);b->setCursor(Qt::PointingHandCursor);
+        tbLay->addWidget(b);
+        return b;
+    };
+    tbBack=makeToolBtn("◀ 返回","tbBack");
+    tbHome=makeToolBtn("● 主页","tbHome");
+    tbRecents=makeToolBtn("▣ 多任务","tbRecents");
+    tbRotate=makeToolBtn("↻ 旋转","tbRotate");
+    tbVolUp=makeToolBtn("🔊 音量+","tbVolUp");
+    tbVolDown=makeToolBtn("🔉 音量-","tbVolDown");
+    tbShot=makeToolBtn("📷 截图","tbShot");
+    tbRecord=makeToolBtn("⏺ 录屏","tbRecord");
+    auto tbApps=makeToolBtn("⊞ 应用","tbApps");
+    auto tbGps=makeToolBtn("📍 定位","tbGps");
+    auto tbNet=makeToolBtn("📶 网络","tbNet");
+    auto tbShare=makeToolBtn("⇄ 互通","tbShare");
+    tbLay->addStretch();
+    uBody->addWidget(tb);
+    uLay->addLayout(uBody,1);
+
+    unifiedStatus=label("左键点击/拖动触控 · 滚轮滑动 · Ctrl+滚轮双指缩放 · 右键/Esc 返回 · Home 主页","muted");
+    unifiedStatus->setObjectName("unifiedStatus");
+    uLay->addWidget(unifiedStatus);
+    deviceModeStack->addWidget(uPage);  // index 1
+
     connect(selector,&QComboBox::currentTextChanged,this,[this]{syncAvdSpecs();});
     connect(createAvdBtn,&QPushButton::clicked,this,&MainWindow::showCreateAvdDialog);
     connect(gpuCombo,&QComboBox::currentIndexChanged,this,[this]{applyLaunchOptionsFromUi();});
@@ -358,10 +423,21 @@ QWidget* MainWindow::devicePage(){
     connect(cpuCombo,&QComboBox::currentIndexChanged,this,[this]{applyLaunchOptionsFromUi();});
     connect(coldBootCheck,&QCheckBox::toggled,this,[this]{applyLaunchOptionsFromUi();});
     connect(noAudioCheck,&QCheckBox::toggled,this,[this]{applyLaunchOptionsFromUi();});
+    connect(independentWinCheck,&QCheckBox::toggled,this,[this]{applyLaunchOptionsFromUi();});
     connect(more,&QPushButton::clicked,this,[this]{selectPage(2);});
     connect(refresh,&QPushButton::clicked,this,[this]{persist=false;manager.inspect();});
-    connect(launch,&QPushButton::clicked,this,[this]{manager.start(selector->currentText());});
+    connect(launch,&QPushButton::clicked,this,[this]{
+        auto name=selector->currentText();
+        auto prof=manager.avdProfile(name);
+        if(screenCanvas){
+            screenCanvas->clearFrame();
+            if(prof.valid&&prof.width>0&&prof.height>0)screenCanvas->setDeviceNaturalSize(prof.width,prof.height);
+            screenCanvas->setPlaceholderText(QStringLiteral("正在启动 %1 并建立统一画面通道…").arg(name));
+        }
+        manager.start(name);
+    });
     connect(stop,&QPushButton::clicked,&manager,&Manager::stop);
+    connect(unifiedStopBtn,&QPushButton::clicked,&manager,&Manager::stop);
     connect(screenshot,&QPushButton::clicked,this,&MainWindow::takeScreenshot);
     connect(quickRecordBtn,&QPushButton::clicked,this,[this]{
         if(manager.recording())manager.stopRecording();
@@ -372,7 +448,29 @@ QWidget* MainWindow::devicePage(){
             QDesktopServices::openUrl(QUrl::fromLocalFile(QFileInfo(manager.lastScreenshot).absolutePath()));
         }
     });
-    return page;
+
+    // Unified canvas & toolbar wiring
+    connect(screenCanvas,&ScreenCanvas::touchRequested,&manager,&Manager::sendTouch);
+    connect(screenCanvas,&ScreenCanvas::systemKeyRequested,&manager,&Manager::sendSystemKey);
+    connect(screenCanvas,&ScreenCanvas::keyEventRequested,&manager,&Manager::sendKeyCode);
+    connect(screenCanvas,&ScreenCanvas::textInputRequested,&manager,&Manager::sendTextInput);
+    connect(screenCanvas,&ScreenCanvas::statsUpdated,this,&MainWindow::syncUnifiedStats);
+    connect(tbBack,&QPushButton::clicked,this,[this]{manager.sendSystemKey(QStringLiteral("GoBack"));});
+    connect(tbHome,&QPushButton::clicked,this,[this]{manager.sendSystemKey(QStringLiteral("GoHome"));});
+    connect(tbRecents,&QPushButton::clicked,this,[this]{manager.sendSystemKey(QStringLiteral("AppSwitch"));});
+    connect(tbRotate,&QPushButton::clicked,&manager,&Manager::toggleScreenRotation);
+    connect(tbVolUp,&QPushButton::clicked,this,[this]{manager.sendVolumeKey(true);});
+    connect(tbVolDown,&QPushButton::clicked,this,[this]{manager.sendVolumeKey(false);});
+    connect(tbShot,&QPushButton::clicked,this,&MainWindow::takeScreenshot);
+    connect(tbRecord,&QPushButton::clicked,this,[this]{
+        if(manager.recording())manager.stopRecording();
+        else manager.startRecording();
+    });
+    connect(tbApps,&QPushButton::clicked,this,[this]{selectPage(1);});
+    connect(tbGps,&QPushButton::clicked,this,[this]{selectPage(5);});
+    connect(tbNet,&QPushButton::clicked,this,[this]{selectPage(6);});
+    connect(tbShare,&QPushButton::clicked,this,[this]{selectPage(4);});
+    return rootPage;
 }
 QWidget* MainWindow::appsPage(){
     auto page=new QWidget;
@@ -403,7 +501,10 @@ QWidget* MainWindow::appsPage(){
     connect(packageList,&QListWidget::itemDoubleClicked,this,[this](QListWidgetItem* item){
         if(!item||!manager.canInstall())return;
         auto pkg=item->data(Qt::UserRole).toString();
-        if(!pkg.isEmpty())manager.launchApp(pkg);
+        if(!pkg.isEmpty()){
+            manager.launchApp(pkg);
+            if(manager.unifiedSession())selectPage(0);
+        }
     });
     connect(packageList,&QListWidget::customContextMenuRequested,this,[this](const QPoint& pos){
         auto* item=packageList->itemAt(pos);
@@ -415,14 +516,20 @@ QWidget* MainWindow::appsPage(){
         menu.addSeparator();
         auto* aUninst=menu.addAction("卸载应用");
         auto* chosen=menu.exec(packageList->viewport()->mapToGlobal(pos));
-        if(chosen==aLaunch)manager.launchApp(selectedPackage());
+        if(chosen==aLaunch){
+            manager.launchApp(selectedPackage());
+            if(manager.unifiedSession())selectPage(0);
+        }
         else if(chosen==aDetail)showSelectedAppDetails();
         else if(chosen==aUninst)confirmAndUninstallSelected();
     });
     connect(install,&QPushButton::clicked,this,&MainWindow::chooseApk);
     connect(launchAppBtn,&QPushButton::clicked,this,[this]{
         auto pkg=selectedPackage();
-        if(!pkg.isEmpty())manager.launchApp(pkg);
+        if(!pkg.isEmpty()){
+            manager.launchApp(pkg);
+            if(manager.unifiedSession())selectPage(0);
+        }
     });
     connect(appDetailBtn,&QPushButton::clicked,this,&MainWindow::showSelectedAppDetails);
     connect(uninstallAppBtn,&QPushButton::clicked,this,&MainWindow::confirmAndUninstallSelected);
@@ -874,6 +981,7 @@ void MainWindow::loadLaunchOptions(){
     opt.cores=prefs.value("launch/cores",0).toInt();
     opt.coldBoot=prefs.value("launch/coldBoot",false).toBool();
     opt.noAudio=prefs.value("launch/noAudio",false).toBool();
+    opt.unifiedWindow=prefs.value("launch/unifiedWindow",true).toBool();
     opt=normalizeLaunchOptions(opt);
 
     if(int idx=gpuCombo->findData(opt.gpuMode);idx>=0)gpuCombo->setCurrentIndex(idx);
@@ -881,6 +989,7 @@ void MainWindow::loadLaunchOptions(){
     if(int idx=cpuCombo->findData(opt.cores);idx>=0)cpuCombo->setCurrentIndex(idx);
     coldBootCheck->setChecked(opt.coldBoot);
     noAudioCheck->setChecked(opt.noAudio);
+    if(independentWinCheck)independentWinCheck->setChecked(!opt.unifiedWindow);
     loadingLaunchOpts=false;
     manager.setLaunchOptions(opt);
 }
@@ -892,12 +1001,14 @@ void MainWindow::applyLaunchOptionsFromUi(){
     opt.cores=cpuCombo->currentData().toInt();
     opt.coldBoot=coldBootCheck->isChecked();
     opt.noAudio=noAudioCheck->isChecked();
+    opt.unifiedWindow=independentWinCheck?!independentWinCheck->isChecked():true;
     opt=normalizeLaunchOptions(opt);
     prefs.setValue("launch/gpu",opt.gpuMode);
     prefs.setValue("launch/memoryMb",opt.memoryMb);
     prefs.setValue("launch/cores",opt.cores);
     prefs.setValue("launch/coldBoot",opt.coldBoot);
     prefs.setValue("launch/noAudio",opt.noAudio);
+    prefs.setValue("launch/unifiedWindow",opt.unifiedWindow);
     prefs.sync();
     manager.setLaunchOptions(opt);
 }
@@ -1161,7 +1272,37 @@ void MainWindow::syncUi(){
               .arg(manager.engineMemoryMB)
               .arg(manager.engineProcessCount)
         : QStringLiteral("未运行   ·   等待启动"));
-    connected->setText(manager.running()?QString::fromStdString(s.serial)+"   /   "+(s.bound?"身份已确认":"等待核验"):"单实例    /    独立窗口");
+    connected->setText(manager.running()?QString::fromStdString(s.serial)+"   /   "+(s.bound?"身份已确认":"等待核验")
+        :(manager.launchOptions().unifiedWindow?"单实例    /    统一窗口（支持兼容回退）":"单实例    /    独立窗口兼容模式"));
+    if(deviceModeStack){
+        deviceModeStack->setCurrentIndex(manager.unifiedSession()?1:0);
+    }
+    if(unifiedTitle){
+        unifiedTitle->setText(QStringLiteral("%1 · 统一窗口").arg(QString::fromStdString(s.avd)));
+    }
+    if(unifiedBadge){
+        unifiedBadge->setText(state);
+        unifiedBadge->setStyleSheet(manager.lastError.isEmpty()?"":"QLabel#unifiedBadge {background:#FDEEE1;color:#9D5019;}");
+    }
+    if(unifiedStopBtn)unifiedStopBtn->setEnabled(manager.canStop());
+    bool grpcOn=manager.grpcReady();
+    if(tbBack)tbBack->setEnabled(grpcOn||ready);
+    if(tbHome)tbHome->setEnabled(grpcOn||ready);
+    if(tbRecents)tbRecents->setEnabled(grpcOn||ready);
+    if(tbRotate)tbRotate->setEnabled(grpcOn);
+    if(tbVolUp)tbVolUp->setEnabled(ready);
+    if(tbVolDown)tbVolDown->setEnabled(ready);
+    if(tbShot)tbShot->setEnabled(ready);
+    if(tbRecord){
+        tbRecord->setEnabled(ready||isRec);
+        tbRecord->setText(isRec?QStringLiteral("⏹ %1s").arg(manager.recordingSeconds):QStringLiteral("⏺ 录屏"));
+    }
+    if(unifiedStatus){
+        unifiedStatus->setText(manager.summary.isEmpty()
+            ? QStringLiteral("左键点击/拖动触控 · 滚轮滑动 · Ctrl+滚轮双指缩放 · 右键/Esc 返回 · Home 主页")
+            : (manager.summary + QStringLiteral("   |   左键触控 · 滚轮滑动 · 右键返回")));
+    }
+    syncUnifiedStats();
     appStatus->setText(s.phase==Phase::Installing?"安装进行中…":
         (!manager.lastInstall.isEmpty()?manager.lastInstall:(ready?"已连接 "+QString::fromStdString(s.serial):"设备就绪后可浏览应用桌面、安装 APK、启动或卸载应用。")));
     QStringList sigs;
@@ -1185,6 +1326,25 @@ void MainWindow::syncUi(){
         "\n设备         "+(manager.attached.isEmpty()?"无连接记录":manager.attached.join("，"))+
         "\n状态         "+manager.summary);
     if(exitRequested&&!manager.working()&&manager.running()&&s.phase!=Phase::Stopping)exitRequested=false;
+}
+void MainWindow::syncUnifiedStats(){
+    if(!unifiedStats)return;
+    if(!manager.unifiedSession()){
+        unifiedStats->setText("等待画面流…");
+        return;
+    }
+    QStringList parts;
+    if(screenCanvas&&!screenCanvas->frameSize().isEmpty()){
+        auto sz=screenCanvas->frameSize();
+        parts<<QStringLiteral("%1×%2").arg(sz.width()).arg(sz.height());
+        if(screenCanvas->fps()>0)parts<<QStringLiteral("%1 fps · %2 帧").arg(screenCanvas->fps()).arg(screenCanvas->frameCount());
+        else parts<<QStringLiteral("画面就绪 · %1 帧").arg(screenCanvas->frameCount());
+    }else{
+        parts<<QStringLiteral("画面通道连接中");
+    }
+    parts<<QStringLiteral("内存 %1 MB").arg(manager.engineMemoryMB);
+    parts<<formatDuration(manager.uptimeSeconds);
+    unifiedStats->setText(parts.join(QStringLiteral("  ·  ")));
 }
 QString MainWindow::selectedPackage() const {
     if(!packageList)return {};

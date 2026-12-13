@@ -119,3 +119,15 @@ Qt Widgets 主窗口与四个页面已接入。Windows 原生窗口中文显示�
   - **Google Play `user` 构建首次启动 `adbd` 重连修复**（`src/domain/Session.{h,cpp}`）：修复首次开机 `adbd` 授权重启导致 `transport_id` 变更触发误锁「连接受限」的问题——在进入 `Ready` 前允许经 Windows Job Object 归属与 AVD 身份校验平滑重绑，进入 `Ready` 后严格锁死 `transport_id`（保留全部原有安全防劫持测试断言）。
 - 构建与验证：Release x64 零警告通过，CTest 5/5 通过（`1.45s`）；打包产物 `outputs\Joe-Android-Emulator-1.6.0-win-x64.zip`（SHA-256：`C04B70599DEEAD25B1C98CDBAF3869AE44F93500F21AE3398E347B592943F647`）。
 - 真机 GUI 验收（`Joe_Play_API_35`）：通过 Joe UI 向导新建独立 `Joe_Play_API_35`（`[Google Play] · API 35 · x86_64 · 3072M · 4 核`）；`21.28s` 启动就绪；确认 `ro.build.type=user`（真非 Root 官方构建）且 `com.google.android.gms` / `com.android.vending` / `com.google.android.gsf` 完整就绪；实测拉起 Google Play 商店登录页（`UnauthenticatedMainActivity`）、gRPC 双向剪贴板通道连通、gRPC 虚拟定位、宿主机代理一键映射 `10.0.2.2:7897`、截屏保存（`60 KB`）及 `23.27s` 安全停机全部通过；原有 `Joe_API_35.avd\config.ini` SHA-256 全程零变更，0 残留进程与端口。
+
+## 2026-12-13 · M14 · V2.0.0 统一窗口桌面模拟器正式达成与全量验收通过
+
+- 核心能力与关键修复：
+  - **统一窗口实时渲染与交互**（`src/ui/ScreenCanvas.{h,cpp}`、`MainWindow`）：基于 `QOpenGLWidget` 与官方 `-qt-hide-window` + gRPC `streamScreenshot(RGBA8888, 1080×1080)` 在 Joe 主窗口内实时渲染 Android 画面；集成右侧快捷工具栏（返回、主页、多任务、横竖屏旋转、音量+/-、截图、MP4 录屏、应用/定位/网络/互通快捷入口与安全停止）；支持左键点击/拖动触控（自动按旋转角还原自然面板坐标）、滚轮平滑触控滑动、`Ctrl+滚轮` 双指缩放、右键/Esc 返回、Home 主页及键盘输入；在「应用桌面」启动应用自动回跳统一画面；保留「独立窗口兼容模式」一键切换开关。
+  - **高吞吐视频流优化与会话级 gRPC Token 真鉴权修复**（`src/android/GrpcClient.{h,cpp}`、`src/android/Sdk.{h,cpp}`）：实现 HTTP/2 读游标 `O(1)` 推进与 32MB/64MB 流控窗口；从 `%LOCALAPPDATA%\Temp\avd\running\pid_*.ini` 自动发现当前会话 `grpc.token` 并在 `GrpcClient` 严格校验 `grpc-status == 0`，使画面流、剪贴板与定位全链路实现真实鉴权通过。
+- 构建与验证：Release x64 零警告通过，CTest 5/5 全量通过（`1.40s`）；打包产物 `outputs\Joe-Android-Emulator-2.0.0-win-x64.zip`（SHA-256：`4C1A6473842312FB0BA840E62DA59FA72755A23510B9D7AEE900F89FF01D0244`，完整部署 `Qt6OpenGL.dll` 与 `Qt6OpenGLWidgets.dll`，严禁打包任何 SDK/AVD/APK/密钥文件）。
+- 双 AVD 真机终验与实景视觉核验：
+  - **`Joe_API_35`（AOSP API 35）**：统一窗口 `21.48s` 就绪，独立 QEMU 窗口数 `0`，实测 `511×1080 · 30–31 fps`（`204 帧`），点击旋转实时切换 `1080×511` 横屏，从应用桌面启动应用自动回跳统一画面，实景截图确认方向正立清晰，安全停机 `21.55s`。
+  - **`Joe_Play_API_35`（Google Play 非 Root `user` 构建）**：统一窗口 `19.52s` 就绪，实测 `511×1080 · 14–30 fps`（`426 帧`），实景截图确认官方 Google Play 商店登录页完整内嵌于 Joe 统一窗口，安全停机 `21.53s`。
+  - **独立窗口兼容模式与严格鉴权回归**：开启兼容模式正常拉起原生窗口（`Standalone qemu windows visible: 1`），严格 `grpc-status == 0` 下双向剪贴板与虚拟定位均实测通过。
+  - **安全不变量终检**：原有 `Joe_API_35.avd\config.ini` SHA-256 全程零变更（`EB70C19157EB7181B95A3D0A6C50FEA1C0E1195E566A313744C317782CCD1044`）；VBS 维持为 `2`；残留进程 `0`；5554/5555/8554 监听端口 `0`。

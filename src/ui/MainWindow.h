@@ -1,6 +1,7 @@
 #pragma once
 #include "application/Manager.h"
 #include "ui/MapWidget.h"
+#include "ui/ScreenCanvas.h"
 #include <QCheckBox>
 #include <QMainWindow>
 #include <QSettings>
@@ -27,15 +28,18 @@ private:
     Manager manager;
     QSettings prefs;
     QStackedWidget* pages=nullptr;
+    QStackedWidget* deviceModeStack=nullptr;
     QMap<int,QPushButton*> nav;
     QLabel *badge{},*status{},*runtimeInfo{},*connected{},*avdSpecs{},*playNotice{},*hostRam{};
+    QLabel *unifiedTitle{},*unifiedBadge{},*unifiedStats{},*unifiedStatus{};
     QLabel *appStatus{},*checks{},*configInfo{},*count{},*sideStatus{};
     QLabel *clipStatus{},*recordStatus{},*shareStatus{},*gpsStatus{},*routeInfo{};
     QLabel *hostNetInfo{},*netStatus{},*netReadout{};
     QPlainTextEdit* logs{};
     QComboBox *selector{},*gpuCombo{},*ramCombo{},*cpuCombo{},*cityCombo{},*routeSpeedCombo{},*netSpeedCombo{},*netDelayCombo{};
-    QCheckBox *coldBootCheck{},*noAudioCheck{},*clipSyncCheck{},*shareSyncCheck{},*gcj02Check{},*routeLoopCheck{};
+    QCheckBox *coldBootCheck{},*noAudioCheck{},*independentWinCheck{},*clipSyncCheck{},*shareSyncCheck{},*gcj02Check{},*routeLoopCheck{};
     QPushButton *launch{},*stop{},*screenshot{},*openShots{},*quickRecordBtn{},*refresh{},*createAvdBtn{};
+    QPushButton *unifiedStopBtn{},*tbBack{},*tbHome{},*tbRecents{},*tbRotate{},*tbVolUp{},*tbVolDown{},*tbShot{},*tbRecord{};
     QPushButton *install{},*viewToggle{},*launchAppBtn{},*appDetailBtn{},*uninstallAppBtn{},*reload{},*save{},*logButton{};
     QPushButton *pushClipBtn{},*recordBtn{},*openVideosBtn{},*sendFileBtn{},*syncShareBtn{},*openShareBtn{};
     QPushButton *applyGpsBtn{},*importRouteBtn{},*playRouteBtn{},*stopRouteBtn{};
@@ -44,6 +48,7 @@ private:
     QLineEdit *path{},*avdDir{},*filter{},*sharePathEdit{},*latEdit{},*lonEdit{},*altEdit{};
     QLineEdit *customUpEdit{},*customDownEdit{},*customDelayEdit{},*proxyEdit{};
     MapWidget* mapWidget{};
+    ScreenCanvas* screenCanvas{};
     QVector<GeoPoint> loadedRoute;
     QString loadedRouteName;
     QListWidget* packageList{};
@@ -60,6 +65,7 @@ private:
     void loadRouteFromFile(const QString& filePath);
     void selectPage(int);
     void syncUi();
+    void syncUnifiedStats();
     void syncAvdSpecs();
     void loadLaunchOptions();
     void loadInteropOptions();

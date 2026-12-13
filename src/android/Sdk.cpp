@@ -490,6 +490,7 @@ LaunchOptions normalizeLaunchOptions(const LaunchOptions& opt) {
     out.cores=(opt.cores>=1&&opt.cores<=8)?opt.cores:0;
     out.coldBoot=opt.coldBoot;
     out.noAudio=opt.noAudio;
+    out.unifiedWindow=opt.unifiedWindow;
     out.httpProxy=sanitizeProxyEndpoint(opt.httpProxy);
     return out;
 }
@@ -506,6 +507,7 @@ std::vector<std::wstring> buildLaunchArguments(const std::wstring& avdName, int 
         args.push_back(L"-grpc");
         args.push_back(std::to_wstring(grpcPort));
         args.push_back(L"-grpc-use-token");
+        if(opt.unifiedWindow)args.push_back(L"-qt-hide-window");
     }
     if(opt.memoryMb>0){
         args.push_back(L"-memory");
@@ -533,6 +535,46 @@ QString readConsoleAuthToken() {
     QFile f(QDir::homePath()+QStringLiteral("/.emulator_console_auth_token"));
     if(!f.open(QIODevice::ReadOnly|QIODevice::Text))return {};
     return QString::fromUtf8(f.readAll()).trimmed();
+}
+QString parseGrpcTokenFromDiscoveryIni(const QString& iniText, int expectedGrpcPort) {
+    int foundPort=0;
+    QString token;
+    for(auto line:iniText.split('\n')){
+        line=line.trimmed();
+        if(line.isEmpty()||line.startsWith('#'))continue;
+        auto eq=line.indexOf(QLatin1Char('='));
+        if(eq<=0)continue;
+        auto k=line.left(eq).trimmed();
+        auto v=line.mid(eq+1).trimmed();
+        if(k==QStringLiteral("grpc.port"))foundPort=v.toInt();
+        else if(k==QStringLiteral("grpc.token"))token=v;
+    }
+    if(expectedGrpcPort>0&&foundPort!=expectedGrpcPort)return {};
+    return token;
+}
+QString findGrpcSessionToken(int expectedGrpcPort, unsigned long expectedPid) {
+    if(expectedGrpcPort<=0)return {};
+    const QString runDirPath=QDir::tempPath()+QStringLiteral("/avd/running");
+    QDir runDir(runDirPath);
+    if(!runDir.exists())return {};
+    if(expectedPid>0){
+        for(const auto& pattern:{QStringLiteral("pid_%1.ini").arg(expectedPid),
+                                 QStringLiteral("pid_%1_info.ini").arg(expectedPid)}){
+            QFile f(runDir.filePath(pattern));
+            if(f.open(QIODevice::ReadOnly|QIODevice::Text)){
+                auto tok=parseGrpcTokenFromDiscoveryIni(QString::fromUtf8(f.readAll()),expectedGrpcPort);
+                if(!tok.isEmpty())return tok;
+            }
+        }
+    }
+    const auto entries=runDir.entryInfoList({"pid_*.ini"},QDir::Files,QDir::Time);
+    for(const auto& fi:entries){
+        QFile f(fi.absoluteFilePath());
+        if(!f.open(QIODevice::ReadOnly|QIODevice::Text))continue;
+        auto tok=parseGrpcTokenFromDiscoveryIni(QString::fromUtf8(f.readAll()),expectedGrpcPort);
+        if(!tok.isEmpty())return tok;
+    }
+    return {};
 }
 QString sanitizeShareFileName(const QString& name) {
     auto n=name.trimmed();

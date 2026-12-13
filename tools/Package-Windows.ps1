@@ -2,7 +2,7 @@ param(
     [string]$BuildDir='out\win64',
     [string]$QtRoot='.deps\Qt',
     [string]$Redist='',
-    [string]$Name='Joe-Android-Emulator-1.6.0-win-x64'
+    [string]$Name='Joe-Android-Emulator-2.0.0-win-x64'
 )
 $ErrorActionPreference='Stop'
 if($Name -notmatch '^[a-zA-Z0-9][a-zA-Z0-9._-]+$'){ throw 'Invalid output name' }
@@ -26,7 +26,7 @@ $platforms=New-Item -Path "$stage\platforms" -ItemType Directory
 Copy-Item -LiteralPath "$qt\plugins\platforms\qwindows.dll" -Destination $platforms.FullName
 Get-ChildItem -Path "$Redist\*.dll" | ForEach-Object {Copy-Item -LiteralPath $_.FullName -Destination $stage}
 Copy-Item -LiteralPath "$PSScriptRoot\..\docs\Local-use.md" -Destination $stage
-foreach($path in @('Qt6Core.dll','Qt6Gui.dll','Qt6Widgets.dll','Qt6Network.dll','platforms\qwindows.dll','msvcp140.dll')){
+foreach($path in @('Qt6Core.dll','Qt6Gui.dll','Qt6Widgets.dll','Qt6Network.dll','Qt6OpenGL.dll','Qt6OpenGLWidgets.dll','platforms\qwindows.dll','msvcp140.dll')){
     if(!(Test-Path -LiteralPath (Join-Path $stage $path))){throw "Missing dependency $path"}
 }
 $forbidden=Get-ChildItem -LiteralPath $stage -Recurse -File | Where-Object {$_.Name -match '^(adb|emulator.*|qemu.*)\.exe$|\.(img|ini|apk|avd|key|log|p12)$'}

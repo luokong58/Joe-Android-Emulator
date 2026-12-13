@@ -56,10 +56,12 @@ Manager::Manager(QObject* parent):QObject(parent), grpc(this), shareWatcher(this
     connect(&grpc,&GrpcClient::connected,this,[this]{
         emit journal(QStringLiteral("gRPC 控制面已连接 · 127.0.0.1:%1").arg(grpcPort));
         if(clipSyncEnabled)startClipboardStream();
+        if(options.unifiedWindow)startVideoStream();
         emit changed();
     });
     connect(&grpc,&GrpcClient::disconnected,this,[this](const QString&){
         clipStreamId=0;
+        videoStreamId=0;
         emit changed();
     });
 }
@@ -249,13 +251,14 @@ void Manager::launch(){
         QDir::toNativeSeparators(QFileInfo(paths.emulator()).absolutePath()).toStdWString(),
         env,QDir::toNativeSeparators(engineLog).toStdWString());
     if(rc){current.phase=Phase::Idle;finish(QStringLiteral("引擎启动失败，Windows 错误 %1。").arg(rc),true);return;}
-    active=true;stopPending=false;metaDexPushed=false;metaFetching=false;
+    active=true;stopPending=false;metaDexPushed=false;metaFetching=false;landscapeMode=false;
     syncedLocalMtime.clear();syncedRemoteMtime.clear();lastSyncedClip.clear();
     elapsed.start();sessionClock.start();timer.start();
     updateMetrics();
     current.phase=Phase::Waiting;
     QStringList optTags;
     optTags<<QStringLiteral("gpu=%1").arg(options.gpuMode);
+    optTags<<(options.unifiedWindow&&grpcPort>0?QStringLiteral("统一窗口"):QStringLiteral("独立窗口"));
     if(grpcPort>0)optTags<<QStringLiteral("grpc=%1").arg(grpcPort);
     if(options.memoryMb>0)optTags<<QStringLiteral("ram=%1MB").arg(options.memoryMb);
     if(options.cores>0)optTags<<QStringLiteral("cores=%1").arg(options.cores);
@@ -306,6 +309,7 @@ void Manager::checkExited(){
         shareDebounceTimer.stop();
         routeTimer.stop();
         routeActive=false;routePausedFlag=false;routeDistM=0.0;
+        stopVideoStream();
         stopClipboardStream();
         grpc.disconnectFromEmulator();
         if(recorderProc){
@@ -327,6 +331,7 @@ void Manager::checkExited(){
 void Manager::monitor(){
     if(busy||!active)return;
     updateMetrics();
+    if(!stopPending)ensureGrpcConnected();
     busy=true;polling=true;
     if(job.finished()){checkExited();return;}
     if(stopPending){unavailable("请检查独立窗口。");return;}
@@ -368,6 +373,7 @@ void Manager::checkBoot(){
             bool first=current.phase!=Phase::Ready;
             current.phase=Phase::Ready;
             ensureGrpcConnected();
+            if(options.unifiedWindow&&grpcReady()&&videoStreamId==0)startVideoStream();
             if(shareSyncEnabled&&!sharePollTimer.isActive())sharePollTimer.start();
             if(first) {emit journal("Android 启动完成，包管理器可用。");readApps();}
             else {busy=false;finishPoll();emit changed();}
@@ -676,6 +682,7 @@ void Manager::stop(){
     recordTimer.stop();recordStopping=false;recordingSeconds=0;
     sharePollTimer.stop();shareDebounceTimer.stop();shareSyncInFlight=false;
     routeTimer.stop();routeActive=false;routePausedFlag=false;routeDistM=0.0;
+    stopVideoStream();
     stopClipboardStream();
     grpc.disconnectFromEmulator();
     setBusy(Phase::Stopping,"正在核验受管实例…");
@@ -689,9 +696,11 @@ void Manager::stop(){
     },true);
 }
 void Manager::ensureGrpcConnected(){
-    if(!active||grpcPort<=0||grpc.isConnected())return;
+    if(!active||grpcPort<=0||grpc.isConnected()||grpc.isConnecting())return;
     if(!job.ownsPort(listeners(),grpcPort))return;
-    grpc.connectToEmulator(grpcPort,readConsoleAuthToken());
+    auto token=findGrpcSessionToken(grpcPort,job.pid());
+    if(token.isEmpty())return;  // Wait until Emulator writes pid_<pid>.ini with grpc.token
+    grpc.connectToEmulator(grpcPort,token);
 }
 void Manager::setClipboardSyncEnabled(bool enabled){
     clipSyncEnabled=enabled;
@@ -721,6 +730,86 @@ void Manager::stopClipboardStream(){
         grpc.cancelStream(clipStreamId);
         clipStreamId=0;
     }
+}
+void Manager::startVideoStream(){
+    if(!grpcReady()||videoStreamId!=0||!options.unifiedWindow)return;
+    // Pull an immediate initial frame via getScreenshot in case the screen is static after QuickBoot
+    grpc.call(QStringLiteral("getScreenshot"),
+        encodeImageFormat(1 /*RGBA8888*/, 1080, 1080, 0),
+        [this](const QByteArray& msg){
+            auto frame=decodeFrameImage(msg);
+            if(frame.width>0&&frame.height>0&&!frame.pixels.isEmpty()){
+                emit videoFrameReceived(std::move(frame));
+            }
+        });
+    // 1080x1080 bounding box keeps portrait (~511x1080) & landscape (~1080x511) sharp without stream restart
+    videoStreamId=grpc.call(QStringLiteral("streamScreenshot"),
+        encodeImageFormat(1 /*RGBA8888*/, 1080, 1080, 0),
+        [this](const QByteArray& msg){
+            auto frame=decodeFrameImage(msg);
+            if(frame.width>0&&frame.height>0&&!frame.pixels.isEmpty()){
+                emit videoFrameReceived(std::move(frame));
+            }
+        },
+        [this](bool,const QString&){
+            videoStreamId=0;
+            emit changed();
+        });
+    if(videoStreamId!=0){
+        emit journal(QStringLiteral("统一窗口画面流已启动（RGBA8888 · gRPC）"));
+        emit changed();
+    }
+}
+void Manager::stopVideoStream(){
+    if(videoStreamId!=0){
+        grpc.cancelStream(videoStreamId);
+        videoStreamId=0;
+    }
+}
+void Manager::sendTouch(const QVector<TouchPoint>& touches){
+    if(!grpcReady()||touches.isEmpty())return;
+    grpc.call(QStringLiteral("sendTouch"),encodeTouchEvent(touches,0),{});
+}
+void Manager::sendSystemKey(const QString& keyName){
+    if(!active||keyName.isEmpty())return;
+    if(grpcReady()){
+        grpc.call(QStringLiteral("sendKey"),encodeKeyboardEvent(0,2 /*keypress*/,0,keyName,{}),{});
+        return;
+    }
+    if(current.canInstall()){
+        QString code;
+        if(keyName==QStringLiteral("GoBack"))code=QStringLiteral("4");
+        else if(keyName==QStringLiteral("GoHome"))code=QStringLiteral("3");
+        else if(keyName==QStringLiteral("AppSwitch"))code=QStringLiteral("187");
+        else if(keyName==QStringLiteral("Power"))code=QStringLiteral("26");
+        if(!code.isEmpty())target({"shell","input","keyevent",code},[](Result){},4000);
+    }
+}
+void Manager::sendKeyCode(int winVirtualKey, bool down){
+    if(!grpcReady()||winVirtualKey<=0)return;
+    grpc.call(QStringLiteral("sendKey"),
+              encodeKeyboardEvent(3 /*Win*/,down?0:1,winVirtualKey,{},{}),{});
+}
+void Manager::sendTextInput(const QString& text){
+    if(!grpcReady()||text.isEmpty())return;
+    grpc.call(QStringLiteral("sendKey"),encodeKeyboardEvent(0,2,0,{},text),{});
+}
+void Manager::sendVolumeKey(bool up){
+    if(!active||!current.canInstall())return;
+    target({"shell","input","keyevent",up?QStringLiteral("24"):QStringLiteral("25")},[](Result){},4000);
+}
+void Manager::toggleScreenRotation(){
+    if(!grpcReady())return;
+    landscapeMode=!landscapeMode;
+    grpc.call(QStringLiteral("setPhysicalModel"),
+              encodeRotationModel(0.0f,0.0f,landscapeMode?90.0f:0.0f),{},
+              [this](bool ok,const QString&){
+                  if(ok){
+                      emit journal(landscapeMode?QStringLiteral("已切换至横屏模式（90°）")
+                                                :QStringLiteral("已恢复竖屏模式（0°）"));
+                      emit changed();
+                  }
+              });
 }
 void Manager::pushClipboardText(const QString& text, bool force){
     if(!grpcReady()||(!clipSyncEnabled&&!force)||text.isEmpty())return;
