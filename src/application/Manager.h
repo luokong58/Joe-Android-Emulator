@@ -35,7 +35,7 @@ public:
     bool canLaunch() const;
     bool canStop() const;
     bool canInstall() const;
-    QString summary, engineVersion, adbVersion, acceleration, lastError, engineLog, lastInstall, lastScreenshot, lastRecording, lastTransfer, lastLocationStatus;
+    QString summary, engineVersion, adbVersion, acceleration, lastError, engineLog, lastInstall, lastScreenshot, lastRecording, lastTransfer, lastLocationStatus, lastNetworkStatus, deviceNetworkReadout;
     QStringList avds, apps, attached;
     QVector<AppEntry> appEntries;
     qint64 uptimeSeconds = 0;
@@ -62,6 +62,12 @@ public:
     void pauseRoutePlayback();
     void resumeRoutePlayback();
     void stopRoutePlayback();
+    void refreshNetworkStatus();
+    void setWifiEnabled(bool enabled);
+    void setMobileDataEnabled(bool enabled);
+    void applyNetworkProfile(const QString& speedSpec, const QString& delaySpec);
+    void applyHttpProxy(const QString& rawEndpoint);
+    void clearHttpProxy();
     void refreshApps();
     void inspect();
 signals:

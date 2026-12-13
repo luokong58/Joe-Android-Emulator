@@ -38,6 +38,7 @@ struct LaunchOptions {
     int cores = 0;       // 0 = AVD default, else [1, 8]
     bool coldBoot = false;
     bool noAudio = false;
+    QString httpProxy;   // optional validated "host:port"
 };
 struct AppEntry {
     QString packageName;
@@ -108,6 +109,10 @@ QStringList screenrecordArguments(const QString& serial, const QString& remotePa
 bool isValidMp4File(const QString& filePath);
 QString findAapt2(const QString& sdkRoot);
 AaptBadgingInfo parseAapt2Badging(const QString& text);
+QString normalizeNetSpeedSpec(const QString& spec);
+QString normalizeNetDelaySpec(const QString& spec);
+QString sanitizeProxyEndpoint(const QString& raw);
+QString mapHostProxyForEmulator(const QString& hostProxyRaw);
 QString cleanPath(const QString& text);
 bool isValidPackageName(const QString& pkg);
 QStringList installArguments(const QString& serial,const QString& apk);

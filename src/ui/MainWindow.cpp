@@ -52,6 +52,11 @@ QIcon glyph(int id,QColor ink=QColor("#D2DFEE")){
         p.drawEllipse(QPointF(16,12),7,7);
         p.drawPolyline(QPolygonF{{10.5,16.5},{16,27.5},{21.5,16.5}});
         p.drawEllipse(QPointF(16,12),2.2,2.2);
+    }else if(id==7){
+        p.drawArc(QRectF(4,7,24,24),40*16,100*16);
+        p.drawArc(QRectF(9,12,14,14),40*16,100*16);
+        p.setBrush(ink);
+        p.drawEllipse(QPointF(16,23.5),2,2);
     }
     QIcon icon(pm);icon.addPixmap(pm,QIcon::Disabled);return icon;
 }
@@ -214,6 +219,7 @@ MainWindow::MainWindow(const QString& sdk,const QString& avdHome):
         {1,1,"nav1","应用桌面"},
         {4,5,"nav4","互通工具"},
         {5,6,"nav5","虚拟定位"},
+        {6,7,"nav6","网络仿真"},
         {2,2,"nav2","运行诊断"},
         {3,3,"nav3","环境设置"},
     };
@@ -226,7 +232,7 @@ MainWindow::MainWindow(const QString& sdk,const QString& avdHome):
         connect(navBtn,&QPushButton::clicked,this,[this,pageIdx]{selectPage(pageIdx);});
     }
     left->addStretch();sideStatus=label("","sideStatus");left->addWidget(sideStatus);
-    left->addWidget(label("  v1.4.0    /    Windows x64","caption"));
+    left->addWidget(label("  v1.5.0    /    Windows x64","caption"));
     pages=new QStackedWidget;row->addWidget(pages,1);
     pages->addWidget(devicePage());       // 0
     pages->addWidget(appsPage());         // 1
@@ -234,6 +240,7 @@ MainWindow::MainWindow(const QString& sdk,const QString& avdHome):
     pages->addWidget(settingsPage());     // 3
     pages->addWidget(interopPage());      // 4
     pages->addWidget(locationPage());     // 5
+    pages->addWidget(networkPage());      // 6
     connect(&manager,&Manager::journal,this,&MainWindow::log);
     connect(&manager,&Manager::changed,this,&MainWindow::syncUi);
     connect(&manager,&Manager::locationUpdated,this,[this](double lat,double lon){
@@ -662,6 +669,122 @@ void MainWindow::loadRouteFromFile(const QString& filePath){
     gpsStatus->setText("轨迹已就绪，点击“开始路线模拟”即可按设定速度移动。");
     syncUi();
 }
+QWidget* MainWindow::networkPage(){
+    auto page=new QWidget;
+    refreshNetBtn=button("刷新网络状态","refreshNet");
+    auto v=pageLayout(page,"网络仿真","复用宿主机 NAT 安全上网，支持实时切换 Wi-Fi/移动数据、弱网带宽延迟仿真及 HTTP 代理设置。",refreshNetBtn);
+
+    auto hostCard=panel();
+    auto hLayout=new QVBoxLayout(hostCard);hLayout->setContentsMargins(18,14,18,14);hLayout->setSpacing(6);
+    hLayout->addWidget(label("宿主机网络接入状态（只读检测）","sub"));
+    hostNetInfo=label("正在读取宿主机网络状态…","muted");hostNetInfo->setObjectName("hostNetInfo");
+    hLayout->addWidget(hostNetInfo);
+    hLayout->addWidget(label("技术说明：引擎通过 QEMU SLIRP/NAT 透明复用宿主机 Wi-Fi/以太网与 VPN，不桥接或修改 Windows 物理网卡，避免系统断网风险。","muted"));
+    v->addWidget(hostCard);
+
+    auto swCard=panel();
+    auto swLayout=new QHBoxLayout(swCard);swLayout->setContentsMargins(18,14,18,14);swLayout->setSpacing(10);
+    swLayout->addWidget(label("设备无线与数据开关","sub"),1);
+    wifiOnBtn=button("开启 Wi-Fi","wifiOn");
+    wifiOffBtn=button("关闭 Wi-Fi","wifiOff");
+    dataOnBtn=button("开启移动数据","dataOn");
+    dataOffBtn=button("关闭移动数据","dataOff");
+    swLayout->addWidget(wifiOnBtn);swLayout->addWidget(wifiOffBtn);swLayout->addWidget(dataOnBtn);swLayout->addWidget(dataOffBtn);
+    v->addWidget(swCard);
+
+    auto qosCard=panel();
+    auto qLayout=new QVBoxLayout(qosCard);qLayout->setContentsMargins(18,14,18,14);qLayout->setSpacing(10);
+    qLayout->addWidget(label("弱网带宽与延迟仿真（adb emu network）","sub"));
+    auto qRow1=new QHBoxLayout;qRow1->setSpacing(10);
+    qRow1->addWidget(label("带宽档位","muted"));
+    netSpeedCombo=new QComboBox;netSpeedCombo->setObjectName("netSpeedCombo");
+    netSpeedCombo->addItem("满速 (full)","full");
+    netSpeedCombo->addItem("5G","5g");
+    netSpeedCombo->addItem("LTE / 4G","lte");
+    netSpeedCombo->addItem("3G (umts)","umts");
+    netSpeedCombo->addItem("2.5G (edge)","edge");
+    netSpeedCombo->addItem("2G (gprs)","gprs");
+    netSpeedCombo->addItem("自定义 kbps","custom");
+    qRow1->addWidget(netSpeedCombo,1);
+    customUpEdit=new QLineEdit("512");customUpEdit->setObjectName("customUpEdit");customUpEdit->setPlaceholderText("上行 kbps");customUpEdit->setMaximumWidth(86);
+    customDownEdit=new QLineEdit("1024");customDownEdit->setObjectName("customDownEdit");customDownEdit->setPlaceholderText("下行 kbps");customDownEdit->setMaximumWidth(86);
+    qRow1->addWidget(label("上/下行","muted"));qRow1->addWidget(customUpEdit);qRow1->addWidget(customDownEdit);
+    qLayout->addLayout(qRow1);
+
+    auto qRow2=new QHBoxLayout;qRow2->setSpacing(10);
+    qRow2->addWidget(label("延迟档位","muted"));
+    netDelayCombo=new QComboBox;netDelayCombo->setObjectName("netDelayCombo");
+    netDelayCombo->addItem("无延迟 (none)","none");
+    netDelayCombo->addItem("3G (umts · 35~200ms)","umts");
+    netDelayCombo->addItem("2.5G (edge · 80~400ms)","edge");
+    netDelayCombo->addItem("2G (gprs · 150~550ms)","gprs");
+    netDelayCombo->addItem("自定义 ms","custom");
+    qRow2->addWidget(netDelayCombo,1);
+    customDelayEdit=new QLineEdit("200");customDelayEdit->setObjectName("customDelayEdit");customDelayEdit->setPlaceholderText("ms");customDelayEdit->setMaximumWidth(86);
+    applyNetBtn=button("应用弱网参数","applyNet","primary");
+    resetNetBtn=button("恢复满速","resetNet");
+    qRow2->addWidget(label("延迟(ms)","muted"));qRow2->addWidget(customDelayEdit);qRow2->addWidget(applyNetBtn);qRow2->addWidget(resetNetBtn);
+    qLayout->addLayout(qRow2);
+    v->addWidget(qosCard);
+
+    auto proxyCard=panel();
+    auto pLayout=new QVBoxLayout(proxyCard);pLayout->setContentsMargins(18,14,18,14);pLayout->setSpacing(10);
+    pLayout->addWidget(label("设备全局 HTTP 代理（支持 10.0.2.2 映射宿主机本地代理）","sub"));
+    auto pRow=new QHBoxLayout;pRow->setSpacing(10);
+    proxyEdit=new QLineEdit;proxyEdit->setObjectName("proxyEdit");
+    proxyEdit->setPlaceholderText("示例：10.0.2.2:7890（访问宿主机 127.0.0.1 代理请使用 10.0.2.2）");
+    fillHostProxyBtn=button("填入宿主代理","fillHostProxy");
+    applyProxyBtn=button("应用代理","applyProxy","primary");
+    clearProxyBtn=button("清除代理","clearProxy");
+    pRow->addWidget(proxyEdit,1);pRow->addWidget(fillHostProxyBtn);pRow->addWidget(applyProxyBtn);pRow->addWidget(clearProxyBtn);
+    pLayout->addLayout(pRow);
+    netStatus=label("设备就绪后可实时调整网络参数，无需重启模拟器。","muted");netStatus->setObjectName("netStatus");
+    netReadout=label("当前模拟器网络读数：等待设备就绪…","muted");netReadout->setObjectName("netReadout");
+    pLayout->addWidget(netStatus);pLayout->addWidget(netReadout);
+    v->addWidget(proxyCard);
+    v->addStretch();
+
+    auto updateCustomEdits=[this]{
+        bool customSp=netSpeedCombo->currentData().toString()==QStringLiteral("custom");
+        customUpEdit->setEnabled(customSp);customDownEdit->setEnabled(customSp);
+        bool customDl=netDelayCombo->currentData().toString()==QStringLiteral("custom");
+        customDelayEdit->setEnabled(customDl);
+    };
+    updateCustomEdits();
+    connect(netSpeedCombo,&QComboBox::currentIndexChanged,this,updateCustomEdits);
+    connect(netDelayCombo,&QComboBox::currentIndexChanged,this,updateCustomEdits);
+    connect(refreshNetBtn,&QPushButton::clicked,&manager,&Manager::refreshNetworkStatus);
+    connect(wifiOnBtn,&QPushButton::clicked,this,[this]{manager.setWifiEnabled(true);});
+    connect(wifiOffBtn,&QPushButton::clicked,this,[this]{manager.setWifiEnabled(false);});
+    connect(dataOnBtn,&QPushButton::clicked,this,[this]{manager.setMobileDataEnabled(true);});
+    connect(dataOffBtn,&QPushButton::clicked,this,[this]{manager.setMobileDataEnabled(false);});
+    connect(applyNetBtn,&QPushButton::clicked,this,[this]{
+        QString sp=netSpeedCombo->currentData().toString();
+        if(sp==QStringLiteral("custom"))sp=customUpEdit->text().trimmed()+QStringLiteral(":")+customDownEdit->text().trimmed();
+        QString dl=netDelayCombo->currentData().toString();
+        if(dl==QStringLiteral("custom"))dl=customDelayEdit->text().trimmed();
+        manager.applyNetworkProfile(sp,dl);
+    });
+    connect(resetNetBtn,&QPushButton::clicked,this,[this]{
+        netSpeedCombo->setCurrentIndex(0);
+        netDelayCombo->setCurrentIndex(0);
+        manager.applyNetworkProfile(QStringLiteral("full"),QStringLiteral("none"));
+    });
+    connect(fillHostProxyBtn,&QPushButton::clicked,this,[this]{
+        auto hn=readHostNetworkInfo();
+        auto mapped=mapHostProxyForEmulator(QString::fromStdWString(hn.proxyServer));
+        if(!mapped.isEmpty()){
+            proxyEdit->setText(mapped);
+            netStatus->setText(QStringLiteral("已映射宿主机代理为 %1，点击“应用代理”生效。").arg(mapped));
+        }else{
+            proxyEdit->setText(QStringLiteral("10.0.2.2:7890"));
+            netStatus->setText("当前 Windows 未启用系统代理，已填入默认模板 10.0.2.2:7890（请按实际端口修改）。");
+        }
+    });
+    connect(applyProxyBtn,&QPushButton::clicked,this,[this]{manager.applyHttpProxy(proxyEdit->text());});
+    connect(clearProxyBtn,&QPushButton::clicked,&manager,&Manager::clearHttpProxy);
+    return page;
+}
 QWidget* MainWindow::diagnosticsPage(){
     auto page=new QWidget;
     auto v=pageLayout(page,"运行诊断","查看工具版本、加速状态和本次会话的设备事件。");
@@ -913,6 +1036,29 @@ void MainWindow::syncUi(){
     }
     if(stopRouteBtn)stopRouteBtn->setEnabled(manager.routePlaying());
     if(gpsStatus&&!manager.lastLocationStatus.isEmpty())gpsStatus->setText(manager.lastLocationStatus);
+    if(hostNetInfo){
+        auto hn=readHostNetworkInfo();
+        QString adapter=hn.activeAdapter.empty()?QStringLiteral("未检测到活动物理网卡"):QString::fromStdWString(hn.activeAdapter);
+        QString proxyDesc=hn.proxyEnabled&&!hn.proxyServer.empty()
+            ? QStringLiteral("已开启（%1）").arg(QString::fromStdWString(hn.proxyServer))
+            : QStringLiteral("未开启");
+        hostNetInfo->setText(QStringLiteral("活动适配器：%1   ·   Windows 系统代理：%2").arg(adapter,proxyDesc));
+    }
+    if(refreshNetBtn)refreshNetBtn->setEnabled(ready);
+    if(wifiOnBtn)wifiOnBtn->setEnabled(ready);
+    if(wifiOffBtn)wifiOffBtn->setEnabled(ready);
+    if(dataOnBtn)dataOnBtn->setEnabled(ready);
+    if(dataOffBtn)dataOffBtn->setEnabled(ready);
+    if(applyNetBtn)applyNetBtn->setEnabled(ready);
+    if(resetNetBtn)resetNetBtn->setEnabled(ready);
+    if(applyProxyBtn)applyProxyBtn->setEnabled(ready);
+    if(clearProxyBtn)clearProxyBtn->setEnabled(ready);
+    if(netStatus&&!manager.lastNetworkStatus.isEmpty())netStatus->setText(manager.lastNetworkStatus);
+    if(netReadout){
+        netReadout->setText(manager.deviceNetworkReadout.isEmpty()
+            ? (ready?QStringLiteral("当前模拟器网络读数：点击右上角“刷新网络状态”查看实时带宽/延迟。"):QStringLiteral("当前模拟器网络读数：等待设备就绪…"))
+            : manager.deviceNetworkReadout);
+    }
     install->setEnabled(ready);reload->setEnabled(ready);
     refresh->setEnabled(!manager.working());editGroup->setEnabled(!manager.running()&&!manager.working());
     status->setText(manager.summary);configInfo->setText(manager.summary);

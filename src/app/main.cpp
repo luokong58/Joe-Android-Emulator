@@ -7,7 +7,7 @@
 #include <memory>
 int main(int argc,char** argv){
     QApplication a(argc,argv);
-    a.setApplicationName("Joe Android Emulator");a.setOrganizationName("Joe");a.setApplicationVersion("1.4.0");
+    a.setApplicationName("Joe Android Emulator");a.setOrganizationName("Joe");a.setApplicationVersion("1.5.0");
     a.setStyle("Fusion");
     QCommandLineParser cli;
     cli.addHelpOption();cli.addVersionOption();

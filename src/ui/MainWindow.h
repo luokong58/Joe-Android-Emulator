@@ -31,14 +31,18 @@ private:
     QLabel *badge{},*status{},*runtimeInfo{},*connected{},*avdSpecs{},*hostRam{};
     QLabel *appStatus{},*checks{},*configInfo{},*count{},*sideStatus{};
     QLabel *clipStatus{},*recordStatus{},*shareStatus{},*gpsStatus{},*routeInfo{};
+    QLabel *hostNetInfo{},*netStatus{},*netReadout{};
     QPlainTextEdit* logs{};
-    QComboBox *selector{},*gpuCombo{},*ramCombo{},*cpuCombo{},*cityCombo{},*routeSpeedCombo{};
+    QComboBox *selector{},*gpuCombo{},*ramCombo{},*cpuCombo{},*cityCombo{},*routeSpeedCombo{},*netSpeedCombo{},*netDelayCombo{};
     QCheckBox *coldBootCheck{},*noAudioCheck{},*clipSyncCheck{},*shareSyncCheck{},*gcj02Check{},*routeLoopCheck{};
     QPushButton *launch{},*stop{},*screenshot{},*openShots{},*quickRecordBtn{},*refresh{};
     QPushButton *install{},*viewToggle{},*launchAppBtn{},*appDetailBtn{},*uninstallAppBtn{},*reload{},*save{},*logButton{};
     QPushButton *pushClipBtn{},*recordBtn{},*openVideosBtn{},*sendFileBtn{},*syncShareBtn{},*openShareBtn{};
     QPushButton *applyGpsBtn{},*importRouteBtn{},*playRouteBtn{},*stopRouteBtn{};
+    QPushButton *wifiOnBtn{},*wifiOffBtn{},*dataOnBtn{},*dataOffBtn{},*refreshNetBtn{},*applyNetBtn{},*resetNetBtn{};
+    QPushButton *fillHostProxyBtn{},*applyProxyBtn{},*clearProxyBtn{};
     QLineEdit *path{},*avdDir{},*filter{},*sharePathEdit{},*latEdit{},*lonEdit{},*altEdit{};
+    QLineEdit *customUpEdit{},*customDownEdit{},*customDelayEdit{},*proxyEdit{};
     MapWidget* mapWidget{};
     QVector<GeoPoint> loadedRoute;
     QString loadedRouteName;
@@ -50,6 +54,7 @@ private:
     QWidget* appsPage();
     QWidget* interopPage();
     QWidget* locationPage();
+    QWidget* networkPage();
     QWidget* diagnosticsPage();
     QWidget* settingsPage();
     void loadRouteFromFile(const QString& filePath);

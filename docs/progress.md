@@ -101,3 +101,12 @@ Qt Widgets 主窗口与四个页面已接入。Windows 原生窗口中文显示�
   - **防回滚 GPS 注入**：优先通过自研 gRPC `setGps(passiveUpdate=false)` 实时注入（彻底避免 Emulator LocationUI 回滚覆盖），断连时自动降级至 `adb emu geo fix`。
 - 构建与验证：Release x64 零警告通过，CTest 5/5 通过（`1.36s`）；打包产物 `outputs\Joe-Android-Emulator-1.4.0-win-x64.zip`（SHA-256：`E655F352ACC956DA32A90DCDAA5EF929871B4717120A2E6C825C1C4528DD1DCB`）。
 - 真机 GUI 验收（`Joe_API_35`）：`7.11s` 就绪；gRPC 静止定位 `35.65860, 139.74540` 注入成功（同时确认 AOSP 空载时 `GnssService` 处于省电 `ProviderRequest[OFF]`，将在 V1.6 Google Play 镜像下进一步验证 GMS 主动位置消费）；导入 3 点 GPX 路线（全长 `2224 m`）并以 `15.0 m/s` 连续推进 4s 实时更新坐标；停机 `22.21s`，0 残留进程与监听端口。
+
+## 2026-12-13 · M12 · V1.5.0 网络环境仿真发布及真机验收通过
+
+- 新增能力：
+  - **宿主机网络只读检测**（`src/platform/Host.{h,cpp}`）：只读查询 Windows 活动物理网卡与当前用户 WinINet 系统代理配置，透明复用 QEMU SLIRP/NAT，不桥接也不修改宿主机网卡配置。
+  - **实时无线/数据开关与弱网仿真**（`src/android/Sdk.{h,cpp}`、`src/application/Manager.{h,cpp}`、「网络仿真」页 `nav6`）：支持 Wi-Fi / 移动数据实时切换（`svc wifi/data`），支持预设与自定义带宽/延迟（`full`/`5g`/`lte`/`umts`/`edge`/`gprs` 或自定义 kbps/ms，通过 `adb emu network speed/delay` 实时生效），支持实时读取 `emu network status` 与设备端配置。
+  - **设备全局 HTTP 代理与宿主机代理一键映射**：支持一键将宿主机 `127.0.0.1:<port>` 映射为模拟器可访问的 `10.0.2.2:<port>`，一键应用与一键清除（`:0`），为 V1.6 Google Play 登录提供直接支撑。
+- 构建与验证：Release x64 零警告通过，CTest 5/5 通过（`3.43s`）；打包产物 `outputs\Joe-Android-Emulator-1.5.0-win-x64.zip`（SHA-256：`D2DB954FEFECA6E2201C4A54F07C53DAE7507552F9D1F9403ECE5BA3DA2277CD`）。
+- 真机 GUI 验收（`Joe_API_35`）：`11.14s` 就绪；只读识别宿主机适配器 `以太网` 与代理 `127.0.0.1:7897`；实测 Wi-Fi 关闭(`wifi_on=0`)/开启(`wifi_on=1`)、EDGE 弱网（`473600 bits/s`、`80~400 ms`）及恢复满速（`0 ms`）、HTTP 代理写入 `10.0.2.2:7890` 与清除 `:0` 全部由设备端回读确认；停机 `23.17s`，0 残留进程与端口。

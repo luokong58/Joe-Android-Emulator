@@ -318,7 +318,7 @@ void Manager::checkExited(){
         active=false;stopPending=false;metaDexPushed=false;metaFetching=false;
         updateMetrics();
         current=Session{};current.phase=Phase::Idle;
-        apps.clear();appEntries.clear();packageApkPaths.clear();lastInstall.clear();
+        apps.clear();appEntries.clear();packageApkPaths.clear();lastInstall.clear();deviceNetworkReadout.clear();
         finish(requested?"目标设备已停止。":booted?"设备窗口已关闭。":"引擎在连接前退出，请查看引擎日志。",!requested&&!booted);
         emit ended();
     });
@@ -1157,5 +1157,114 @@ void Manager::stepRoutePlayback(){
                                .arg(routeSpeedMps,0,'f',1);
         emit changed();
     }
+}
+void Manager::refreshNetworkStatus(){
+    if(!canInstall())return;
+    target({"emu","network","status"},[this](Result netRes){
+        if(!active||!owns())return;
+        auto netLines=netRes.out.split('\n');
+        QStringList cleanNet;
+        for(auto line:netLines){
+            line=line.trimmed();
+            if(!line.isEmpty()&&line!=QStringLiteral("OK"))cleanNet<<line;
+        }
+        target({"shell","echo wifi=$(settings get global wifi_on) data=$(settings get global mobile_data) proxy=$(settings get global http_proxy)"},
+               [this,cleanNet](Result stRes){
+                   if(!active||!owns())return;
+                   QString info=stRes.out.trimmed();
+                   deviceNetworkReadout=cleanNet.join(QStringLiteral("  |  "))
+                       +(info.isEmpty()?QString{}:(QStringLiteral("\n设备开关  ")+info));
+                   emit changed();
+               },6000);
+    },6000);
+}
+void Manager::setWifiEnabled(bool enabled){
+    if(!canInstall())return;
+    if(afterPoll([this,enabled]{setWifiEnabled(enabled);}))return;
+    setBusy(Phase::Ready,enabled?"正在开启模拟 Wi-Fi…":"正在关闭模拟 Wi-Fi…");
+    identify([this,enabled]{
+        target({"shell","svc","wifi",enabled?"enable":"disable"},[this,enabled](Result r){
+            if(!owns()){unavailable("网络切换后无法确认目标归属。");return;}
+            lastNetworkStatus=r.ok()?(enabled?QStringLiteral("已开启模拟 Wi-Fi。"):QStringLiteral("已关闭模拟 Wi-Fi。"))
+                                    :QStringLiteral("切换 Wi-Fi 失败 · %1").arg(userError(r));
+            finish(lastNetworkStatus,!r.ok());
+            if(r.ok())refreshNetworkStatus();
+        },8000);
+    },true);
+}
+void Manager::setMobileDataEnabled(bool enabled){
+    if(!canInstall())return;
+    if(afterPoll([this,enabled]{setMobileDataEnabled(enabled);}))return;
+    setBusy(Phase::Ready,enabled?"正在开启移动数据…":"正在关闭移动数据…");
+    identify([this,enabled]{
+        target({"shell","svc","data",enabled?"enable":"disable"},[this,enabled](Result r){
+            if(!owns()){unavailable("网络切换后无法确认目标归属。");return;}
+            lastNetworkStatus=r.ok()?(enabled?QStringLiteral("已开启移动数据。"):QStringLiteral("已关闭移动数据。"))
+                                    :QStringLiteral("切换移动数据失败 · %1").arg(userError(r));
+            finish(lastNetworkStatus,!r.ok());
+            if(r.ok())refreshNetworkStatus();
+        },8000);
+    },true);
+}
+void Manager::applyNetworkProfile(const QString& speedSpec, const QString& delaySpec){
+    if(!canInstall())return;
+    if(afterPoll([this,speedSpec,delaySpec]{applyNetworkProfile(speedSpec,delaySpec);}))return;
+    auto cleanSpeed=normalizeNetSpeedSpec(speedSpec);
+    auto cleanDelay=normalizeNetDelaySpec(delaySpec);
+    if(cleanSpeed.isEmpty()||cleanDelay.isEmpty()){
+        lastNetworkStatus=QStringLiteral("带宽或延迟参数格式无效（示例：speed=edge 或 512:1024，delay=none 或 200）。");
+        finish(lastNetworkStatus,true);return;
+    }
+    setBusy(Phase::Ready,QStringLiteral("正在应用弱网配置（带宽 %1 / 延迟 %2）…").arg(cleanSpeed,cleanDelay));
+    identify([this,cleanSpeed,cleanDelay]{
+        target({"emu","network","speed",cleanSpeed},[this,cleanSpeed,cleanDelay](Result sr){
+            if(!owns()){unavailable("配置带宽后无法确认目标归属。");return;}
+            if(!sr.ok()||sr.out.startsWith("KO")){
+                lastNetworkStatus=errorSummary("设置网络带宽失败",sr);
+                finish(lastNetworkStatus,true);return;
+            }
+            target({"emu","network","delay",cleanDelay},[this,cleanSpeed,cleanDelay](Result dr){
+                if(!owns()){unavailable("配置延迟后无法确认目标归属。");return;}
+                bool ok=dr.ok()&&!dr.out.startsWith("KO");
+                lastNetworkStatus=ok?QStringLiteral("已应用弱网仿真 · 带宽 %1 · 延迟 %2").arg(cleanSpeed,cleanDelay)
+                                    :errorSummary("设置网络延迟失败",dr);
+                finish(lastNetworkStatus,!ok);
+                if(ok)refreshNetworkStatus();
+            },8000);
+        },8000);
+    },true);
+}
+void Manager::applyHttpProxy(const QString& rawEndpoint){
+    if(!canInstall())return;
+    if(afterPoll([this,rawEndpoint]{applyHttpProxy(rawEndpoint);}))return;
+    auto clean=sanitizeProxyEndpoint(rawEndpoint);
+    if(clean.isEmpty()){
+        lastNetworkStatus=QStringLiteral("代理地址格式无效，请使用 host:port（如 10.0.2.2:7890）。");
+        finish(lastNetworkStatus,true);return;
+    }
+    setBusy(Phase::Ready,QStringLiteral("正在应用全局 HTTP 代理 %1…").arg(clean));
+    identify([this,clean]{
+        target({"shell","settings","put","global","http_proxy",clean},[this,clean](Result r){
+            if(!owns()){unavailable("设置代理后无法确认目标归属。");return;}
+            lastNetworkStatus=r.ok()?QStringLiteral("已设置设备全局 HTTP 代理：%1").arg(clean)
+                                    :errorSummary("设置 HTTP 代理失败",r);
+            finish(lastNetworkStatus,!r.ok());
+            if(r.ok())refreshNetworkStatus();
+        },8000);
+    },true);
+}
+void Manager::clearHttpProxy(){
+    if(!canInstall())return;
+    if(afterPoll([this]{clearHttpProxy();}))return;
+    setBusy(Phase::Ready,"正在清除设备全局 HTTP 代理…");
+    identify([this]{
+        target({"shell","settings","put","global","http_proxy",":0"},[this](Result r){
+            if(!owns()){unavailable("清除代理后无法确认目标归属。");return;}
+            lastNetworkStatus=r.ok()?QStringLiteral("已清除设备全局 HTTP 代理（恢复直连宿主机 NAT）。")
+                                    :errorSummary("清除 HTTP 代理失败",r);
+            finish(lastNetworkStatus,!r.ok());
+            if(r.ok())refreshNetworkStatus();
+        },8000);
+    },true);
 }
 }

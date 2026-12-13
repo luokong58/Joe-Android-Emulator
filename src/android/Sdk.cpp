@@ -317,6 +317,7 @@ LaunchOptions normalizeLaunchOptions(const LaunchOptions& opt) {
     out.cores=(opt.cores>=1&&opt.cores<=8)?opt.cores:0;
     out.coldBoot=opt.coldBoot;
     out.noAudio=opt.noAudio;
+    out.httpProxy=sanitizeProxyEndpoint(opt.httpProxy);
     return out;
 }
 std::vector<std::wstring> buildLaunchArguments(const std::wstring& avdName, int port,
@@ -343,6 +344,10 @@ std::vector<std::wstring> buildLaunchArguments(const std::wstring& avdName, int 
     }
     if(opt.coldBoot)args.push_back(L"-no-snapshot-load");
     if(opt.noAudio)args.push_back(L"-no-audio");
+    if(!opt.httpProxy.isEmpty()){
+        args.push_back(L"-http-proxy");
+        args.push_back((QStringLiteral("http://")+opt.httpProxy).toStdWString());
+    }
     return args;
 }
 int pickGrpcPort(const std::vector<int>& occupied) {
@@ -441,6 +446,79 @@ AaptBadgingInfo parseAapt2Badging(const QString& text) {
     }
     info.label=!zhLabel.isEmpty()?zhLabel:(!zhAnyLabel.isEmpty()?zhAnyLabel:(!defLabel.isEmpty()?defLabel:appLineLabel));
     return info;
+}
+QString normalizeNetSpeedSpec(const QString& spec) {
+    auto s=spec.trimmed().toLower();
+    static const QStringList presets={"full","5g","lte","umts","edge","gprs","gsm","hsdpa","hscsd","evdo"};
+    if(presets.contains(s))return s;
+    static const QRegularExpression singleNum(QStringLiteral("^(\\d{1,7})$"));
+    static const QRegularExpression pairNum(QStringLiteral("^(\\d{1,7}):(\\d{1,7})$"));
+    if(auto m=singleNum.match(s);m.hasMatch()){
+        int v=std::clamp(m.captured(1).toInt(),1,1000000);
+        return QString::number(v);
+    }
+    if(auto m=pairNum.match(s);m.hasMatch()){
+        int up=std::clamp(m.captured(1).toInt(),1,1000000);
+        int dn=std::clamp(m.captured(2).toInt(),1,1000000);
+        return QStringLiteral("%1:%2").arg(up).arg(dn);
+    }
+    return {};
+}
+QString normalizeNetDelaySpec(const QString& spec) {
+    auto s=spec.trimmed().toLower();
+    static const QStringList presets={"none","gprs","edge","umts","gsm"};
+    if(presets.contains(s))return s;
+    static const QRegularExpression singleNum(QStringLiteral("^(\\d{1,5})$"));
+    static const QRegularExpression pairNum(QStringLiteral("^(\\d{1,5}):(\\d{1,5})$"));
+    if(auto m=singleNum.match(s);m.hasMatch()){
+        int v=std::clamp(m.captured(1).toInt(),0,10000);
+        return QString::number(v);
+    }
+    if(auto m=pairNum.match(s);m.hasMatch()){
+        int lo=std::clamp(m.captured(1).toInt(),0,10000);
+        int hi=std::clamp(m.captured(2).toInt(),lo,10000);
+        return QStringLiteral("%1:%2").arg(lo).arg(hi);
+    }
+    return {};
+}
+QString sanitizeProxyEndpoint(const QString& raw) {
+    auto s=raw.trimmed();
+    if(s.startsWith(QStringLiteral("http://"),Qt::CaseInsensitive))s=s.mid(7);
+    else if(s.startsWith(QStringLiteral("https://"),Qt::CaseInsensitive))s=s.mid(8);
+    if(s.endsWith(QLatin1Char('/')))s.chop(1);
+    static const QRegularExpression re(QStringLiteral("^([A-Za-z0-9._-]+):(\\d{1,5})$"));
+    auto m=re.match(s);
+    if(!m.hasMatch())return {};
+    int port=m.captured(2).toInt();
+    if(port<1||port>65535)return {};
+    return m.captured(1)+QStringLiteral(":")+QString::number(port);
+}
+QString mapHostProxyForEmulator(const QString& hostProxyRaw) {
+    auto raw=hostProxyRaw.trimmed();
+    if(raw.isEmpty())return {};
+    QString picked;
+    if(raw.contains(QLatin1Char('='))){
+        for(const auto& part:raw.split(QLatin1Char(';'),Qt::SkipEmptyParts)){
+            auto kv=part.split(QLatin1Char('='));
+            if(kv.size()==2&&kv[0].trimmed().compare(QStringLiteral("http"),Qt::CaseInsensitive)==0){
+                picked=kv[1].trimmed();break;
+            }
+        }
+        if(picked.isEmpty()){
+            auto first=raw.split(QLatin1Char(';'),Qt::SkipEmptyParts).value(0);
+            picked=first.section(QLatin1Char('='),1).trimmed();
+        }
+    }else{
+        picked=raw;
+    }
+    auto clean=sanitizeProxyEndpoint(picked);
+    if(clean.isEmpty())return {};
+    auto host=clean.section(QLatin1Char(':'),0,0);
+    auto port=clean.section(QLatin1Char(':'),1,1);
+    if(host==QStringLiteral("127.0.0.1")||host.compare(QStringLiteral("localhost"),Qt::CaseInsensitive)==0){
+        return QStringLiteral("10.0.2.2:")+port;
+    }
+    return clean;
 }
 bool isValidPackageName(const QString& pkg){
     static const QRegularExpression valid(QStringLiteral("^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+$"));

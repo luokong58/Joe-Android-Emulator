@@ -102,6 +102,11 @@ int main(int argc,char** argv) {
     auto gcj=wgs84ToGcj02(31.2304,121.4737);
     auto wgsBack=gcj02ToWgs84(gcj.lat,gcj.lon);
     REQUIRE(std::abs(wgsBack.lat-31.2304)<0.0002 && std::abs(wgsBack.lon-121.4737)<0.0002);
+    REQUIRE(normalizeNetSpeedSpec("EDGE")=="edge" && normalizeNetSpeedSpec("512:1024")=="512:1024" && normalizeNetSpeedSpec("bad;rm").isEmpty());
+    REQUIRE(normalizeNetDelaySpec("200")=="200" && normalizeNetDelaySpec("50:250")=="50:250" && normalizeNetDelaySpec("oops").isEmpty());
+    REQUIRE(sanitizeProxyEndpoint("http://10.0.2.2:7890/")=="10.0.2.2:7890" && sanitizeProxyEndpoint("bad:99999").isEmpty());
+    REQUIRE(mapHostProxyForEmulator("127.0.0.1:7890")=="10.0.2.2:7890");
+    REQUIRE(mapHostProxyForEmulator("http=localhost:10809;https=localhost:10809")=="10.0.2.2:10809");
     REQUIRE(userError({1,{},"Failure [INSTALL_FAILED_ALREADY_EXISTS]"}).contains("拒绝覆盖"));
     Runner runner;
     auto run=[&](QString exe,QStringList a,int timeout){

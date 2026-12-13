@@ -24,6 +24,12 @@ struct HostMemoryInfo {
     std::uint64_t availableMB = 0;
 };
 HostMemoryInfo hostMemory();
+struct HostNetworkInfo {
+    bool proxyEnabled = false;
+    std::wstring proxyServer;
+    std::wstring activeAdapter;
+};
+HostNetworkInfo readHostNetworkInfo();
 class EngineJob final {
 public:
     EngineJob()=default;

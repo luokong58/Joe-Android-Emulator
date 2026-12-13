@@ -173,4 +173,40 @@ HostMemoryInfo hostMemory() {
     }
     return info;
 }
+HostNetworkInfo readHostNetworkInfo() {
+    HostNetworkInfo info;
+    // Strictly read-only inspection of current user's WinINet proxy settings
+    DWORD enabled = 0;
+    DWORD cbEnabled = sizeof(enabled);
+    const wchar_t* subKey = L"Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings";
+    if (RegGetValueW(HKEY_CURRENT_USER, subKey, L"ProxyEnable", RRF_RT_REG_DWORD, nullptr, &enabled, &cbEnabled) == ERROR_SUCCESS) {
+        info.proxyEnabled = (enabled != 0);
+    }
+    wchar_t serverBuf[1024]{};
+    DWORD cbServer = sizeof(serverBuf);
+    if (RegGetValueW(HKEY_CURRENT_USER, subKey, L"ProxyServer", RRF_RT_REG_SZ, nullptr, serverBuf, &cbServer) == ERROR_SUCCESS) {
+        info.proxyServer = serverBuf;
+    }
+    // Strictly read-only discovery of the active non-loopback network adapter
+    ULONG bufLen = 16384;
+    std::vector<unsigned char> buf(bufLen);
+    ULONG rc = GetAdaptersAddresses(AF_UNSPEC, GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER,
+                                    nullptr, reinterpret_cast<IP_ADAPTER_ADDRESSES*>(buf.data()), &bufLen);
+    if (rc == ERROR_BUFFER_OVERFLOW) {
+        buf.resize(bufLen);
+        rc = GetAdaptersAddresses(AF_UNSPEC, GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER,
+                                  nullptr, reinterpret_cast<IP_ADAPTER_ADDRESSES*>(buf.data()), &bufLen);
+    }
+    if (rc == NO_ERROR) {
+        for (auto* a = reinterpret_cast<IP_ADAPTER_ADDRESSES*>(buf.data()); a != nullptr; a = a->Next) {
+            if (a->OperStatus != IfOperStatusUp) continue;
+            if (a->IfType == IF_TYPE_SOFTWARE_LOOPBACK || a->IfType == IF_TYPE_TUNNEL) continue;
+            if (a->FriendlyName && a->FriendlyName[0]) {
+                info.activeAdapter = a->FriendlyName;
+                if (a->IfType == IF_TYPE_IEEE80211 || a->IfType == IF_TYPE_ETHERNET_CSMACD) break;
+            }
+        }
+    }
+    return info;
+}
 }
